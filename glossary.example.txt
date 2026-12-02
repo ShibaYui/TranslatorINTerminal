@@ -1,0 +1,15 @@
+# 詞彙表範例。複製成 glossary.txt 後依頻道或影片主題修改（glossary.txt 不會進 git）。
+#   原文                → 保留原文不翻譯，同時幫助語音辨識拼對專有名詞
+#   原文 = 中文          → 強制翻成指定中文
+# 以 # 開頭的行會被忽略。詞彙表會當成 whisper 的提示詞，請放專有名詞，不要放整句話。
+GPU
+CUDA
+Kubernetes
+API
+YouTube
+keynote = 主題演講
+live stream = 直播
+benchmark = 效能測試
+frame rate = 幀率
+shout out = 特別感謝
+subscribe = 訂閱
