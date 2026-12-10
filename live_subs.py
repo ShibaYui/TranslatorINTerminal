@@ -7,9 +7,9 @@ Pipeline (standard library only, no third-party Python packages):
       -> 16 kHz mono PCM -> energy-based VAD segmentation
       -> whisper.cpp server  (speech recognition; languages from --lang, default English or Japanese)
       -> Ollama              (translation to Traditional Chinese)
-      -> terminal + browser overlay (SSE) + transcript files (.jsonl / .txt)
+      -> terminal + transcript files (.jsonl / .txt)
 
-Run `./run.sh start` to launch everything, or `python3 live_subs.py --help`.
+Run `./tint.sh start` to launch everything, or `python3 live_subs.py --help`.
 """
 
 from __future__ import annotations
@@ -36,7 +36,6 @@ from array import array
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 SAMPLE_RATE = 16000
@@ -611,106 +610,8 @@ def clean_zh(text: str) -> str:
 # --------------------------------------------------------------------------- output
 
 
-class Broadcaster:
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.clients: set[queue.Queue] = set()
-        self.items: dict[int, dict] = {}
-        self.order: deque[int] = deque(maxlen=60)
-
-    def subscribe(self) -> queue.Queue:
-        q: queue.Queue = queue.Queue(maxsize=1000)
-        with self.lock:
-            self.clients.add(q)
-        return q
-
-    def unsubscribe(self, q: queue.Queue):
-        with self.lock:
-            self.clients.discard(q)
-
-    def publish(self, ev: dict):
-        data = json.dumps(ev, ensure_ascii=False)
-        with self.lock:
-            iid = ev.get("id")
-            if iid is not None:
-                if iid not in self.items:
-                    self.items[iid] = {"id": iid, "t": ev.get("t", ""), "en": "", "zh": "", "done": False}
-                    self.order.append(iid)
-                    for old in list(self.items):
-                        if old not in self.order:
-                            del self.items[old]
-                it = self.items[iid]
-                if ev["type"] == "en":
-                    it["en"] = ev["text"]
-                elif ev["type"] == "zh":
-                    it["zh"] = ev["text"]
-                    it["done"] = bool(ev.get("done"))
-            for q in list(self.clients):
-                try:
-                    q.put_nowait(data)
-                except queue.Full:
-                    pass
-
-    def state(self) -> list[dict]:
-        with self.lock:
-            return [self.items[i] for i in list(self.order)[-12:] if i in self.items]
-
-
-def make_handler(bc: Broadcaster, overlay_path: Path):
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):  # silence request logging
-            pass
-
-        def _send(self, code: int, body: bytes, ctype: str):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self):
-            path = self.path.split("?")[0]
-            if path == "/":
-                try:
-                    html = overlay_path.read_bytes()
-                except OSError:
-                    html = b"<h1>overlay.html missing</h1>"
-                self._send(200, html, "text/html; charset=utf-8")
-            elif path == "/state":
-                self._send(200, json.dumps(bc.state(), ensure_ascii=False).encode(), "application/json; charset=utf-8")
-            elif path == "/events":
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-                q = bc.subscribe()
-                try:
-                    self.wfile.write(b": connected\n\n")
-                    self.wfile.flush()
-                    while True:
-                        try:
-                            data = q.get(timeout=15)
-                        except queue.Empty:
-                            self.wfile.write(b": ping\n\n")
-                            self.wfile.flush()
-                            continue
-                        self.wfile.write(f"data: {data}\n\n".encode())
-                        self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-                finally:
-                    bc.unsubscribe(q)
-            else:
-                self._send(404, b"not found", "text/plain")
-
-    return Handler
-
-
 class Display:
-    def __init__(self, bc: Broadcaster | None, out_dir: Path, translate: bool):
-        self.bc = bc
+    def __init__(self, out_dir: Path, translate: bool):
         self.translate = translate
         self.lock = threading.Lock()
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -727,17 +628,11 @@ class Display:
             if self.translate:
                 sys.stdout.write(f"{ANSI_BOLD}→ ")
             sys.stdout.flush()
-        if self.bc:
-            self.bc.publish({"type": "en", "id": item.id, "t": t, "text": item.en})
-            if self.translate:
-                self.bc.publish({"type": "zh", "id": item.id, "text": "", "done": False})
 
-    def partial(self, item: Item, delta: str, full: str):
+    def partial(self, delta: str):
         with self.lock:
             sys.stdout.write(delta)
             sys.stdout.flush()
-        if self.bc:
-            self.bc.publish({"type": "zh", "id": item.id, "text": full, "done": False})
 
     def end(self, item: Item, stats_line: str):
         with self.lock:
@@ -748,8 +643,6 @@ class Display:
             if stats_line:
                 sys.stdout.write(f"{ANSI_DIM}   {stats_line}{ANSI_RESET}\n")
             sys.stdout.flush()
-        if self.bc and self.translate:
-            self.bc.publish({"type": "zh", "id": item.id, "text": item.zh, "done": True})
         tr_ms = round(item.tr_ms) if self.translate else None
         tr_first_ms = round(item.tr_first_ms) if self.translate else None
         rec = {
@@ -831,7 +724,7 @@ def load_glossary(path: Path) -> tuple[str, str, list[tuple[str, str]]]:
 
 
 def load_config_env(path: Path) -> None:
-    """Apply KEY=VALUE lines from config.env as environment defaults (run.sh does the same for shell users)."""
+    """Apply KEY=VALUE lines from config.env as environment defaults (tint.sh does the same for shell users)."""
     if not path.exists():
         return
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -872,9 +765,6 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--context-pairs", type=int, default=1, help="Previous EN/ZH pairs given to the LLM as context")
     p.add_argument("--glossary", default=str(HERE / "glossary.txt"))
     p.add_argument("--out-dir", default=str(HERE / "transcripts"))
-    p.add_argument("--web-port", type=int, default=8765)
-    p.add_argument("--no-web", action="store_true", help="Disable the browser overlay server")
-    p.add_argument("--no-open", action="store_true", help="Do not open the overlay in the browser")
     # VAD tuning
     p.add_argument("--threshold-db", type=float, default=-60.0,
                    help="Minimum speech level in dBFS (default -60). A Multi-Output Device scales the BlackHole copy by the "
@@ -905,7 +795,7 @@ def main() -> int:
         print(f"{ANSI_RED}{e}{ANSI_RESET}")
         return 2
     if not wait_for_port(a.whisper_url, "whisper-server"):
-        print(f"{ANSI_RED}whisper-server not reachable at {a.whisper_url}. Start it with ./run.sh start{ANSI_RESET}")
+        print(f"{ANSI_RED}whisper-server not reachable at {a.whisper_url}. Start it with ./tint.sh start{ANSI_RESET}")
         return 1
     if translate and not wait_for_port(a.ollama_url, "Ollama", timeout_s=15):
         print(f"{ANSI_RED}Ollama not reachable at {a.ollama_url}.{ANSI_RESET}")
@@ -929,22 +819,7 @@ def main() -> int:
     if translator:
         print(f"Translator: {a.model}  (prompt style: {style}, opencc: {opencc_cfg})")
 
-    bc = None
-    httpd = None
-    if not a.no_web:
-        bc = Broadcaster()
-        try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", a.web_port), make_handler(bc, HERE / "overlay.html"))
-            threading.Thread(target=httpd.serve_forever, daemon=True).start()
-            url = f"http://127.0.0.1:{a.web_port}/"
-            print(f"Overlay: {url}")
-            if not a.no_open:
-                subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as e:
-            print(f"{ANSI_RED}Overlay server disabled: {e}{ANSI_RESET}")
-            bc = None
-
-    display = Display(bc, Path(a.out_dir), translate)
+    display = Display(Path(a.out_dir), translate)
     print(f"Transcript: {display.txt_path}")
 
     device_spec = None if a.file else pick_device(a.device)
@@ -1023,7 +898,7 @@ def main() -> int:
                             if first is None:
                                 first = time.time()
                             parts.append(payload)
-                            display.partial(item, payload, "".join(parts))
+                            display.partial(payload)
                         else:
                             item.meta.update(payload)
                 except Exception as e:
@@ -1065,8 +940,6 @@ def main() -> int:
         stop.set()
         if ffmpeg.poll() is None:
             ffmpeg.terminate()
-        if httpd:
-            httpd.shutdown()
         display.close()
         print(f"\nSaved: {display.txt_path}\n       {display.jsonl_path}")
     return 0
