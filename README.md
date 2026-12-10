@@ -61,7 +61,7 @@ brew install ffmpeg whisper-cpp
 brew install --cask ollama blackhole-2ch
 
 # 2. 取得專案
-git clone https://github.com/ShibaYui/streamTranslater.git TranslatorINTerminal
+git clone https://github.com/ShibaYui/TranslatorINTerminal.git
 cd TranslatorINTerminal
 
 # 3. 辨識模型（1.6 GB；改抓 574 MB 版用 ./models/download.sh q5_0）與翻譯模型
@@ -90,9 +90,14 @@ swift tools/create-multi-output.swift
 
 # 4. 看完按 Ctrl-C，逐字稿在 transcripts/；再關掉背景的 whisper-server
 ./tint.sh stop
+
+# 5. 想要重點摘要時（選用，用本機的 Ollama 模型，要等幾分鐘）
+./summarize.sh transcripts/20261211-2030.txt
 ```
 
 換翻譯模型（Hy-MT2、TranslateGemma 與實測比較）、有背景音樂時的調整、全部參數，見 [playbook.md](playbook.md) 的「使用方式」。
+
+摘要會存成同名的 `-summary.md`（已有的會先備份成 `-summary.md.bak`），逐字稿很長時自動分段處理，全程只用本機的 Ollama；用法與耗時見 [playbook.md](playbook.md) 的「看完做重點摘要」。
 
 ## 設定檔
 
@@ -123,14 +128,14 @@ cp -n glossary.example.txt glossary.txt
 |------|------|------|
 | 0 | 正常結束 | 按 `Ctrl-C`、測試語音播完 |
 | 1 | 相依工具或服務沒就緒 | 缺 `ffmpeg`、`whisper-server` 或 `swift`；找不到 whisper 模型；`whisper-server` 啟動失敗；Ollama 沒開或模型沒下載；找不到指定的音訊裝置；`route` 沒給名稱 |
-| 2 | 用法錯誤 | 子指令不認得、參數不認得、`--lang` 寫法錯誤 |
+| 2 | 用法錯誤 | 子指令不認得、參數不認得、`--lang` 是空的（例如只寫逗號） |
 
 錯誤訊息的對照與處理方式見 [playbook.md](playbook.md) 的「故障排除」。
 
 ## 版本紀錄
 
 - `v0.1.0`：首次發佈：英文與日文終端機即時字幕、逐字稿存檔
-- 程式目前沒有 `-version` 之類的版本查詢指令，也沒有 `CHANGELOG.md`；變更紀錄見 Release 頁：https://github.com/ShibaYui/streamTranslater/releases
+- 程式目前沒有 `-version` 之類的版本查詢指令，也沒有 `CHANGELOG.md`；變更紀錄見 Release 頁：https://github.com/ShibaYui/TranslatorINTerminal/releases
 
 ## 授權
 
@@ -138,4 +143,4 @@ MIT，見 [LICENSE](LICENSE)。本工具只收聽你電腦正在播放的聲音�
 
 ## 回報問題
 
-請到 GitHub Issues 回報：https://github.com/ShibaYui/streamTranslater/issues 。回報時請附上 macOS 版本與晶片（Apple Silicon 或 Intel）、執行的指令、終端機的完整錯誤訊息，以及 `logs/whisper-server.log` 最後 20 行。
+請到 GitHub Issues 回報：https://github.com/ShibaYui/TranslatorINTerminal/issues 。回報時請附上 macOS 版本與晶片（Apple Silicon 或 Intel）、執行的指令、終端機的完整錯誤訊息，以及 `logs/whisper-server.log` 最後 20 行。
