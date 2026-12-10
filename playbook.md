@@ -1,9 +1,9 @@
-Note: streamTranslater 線上影片與直播即時字幕翻譯
+Note: TranslatorINTerminal 線上影片與直播即時字幕翻譯
 ===
 
 [TOC]
 
-把 Mac 上正在播放的外語影片或直播（YouTube、Twitch、線上課程、任何播放器）即時變成繁體中文字幕：系統聲音經 BlackHole 複製一份，依序通過 ffmpeg、切句、whisper.cpp 語音辨識、Ollama 翻譯，最後顯示在終端機與瀏覽器置頂字幕，並存成逐字稿。
+把 Mac 上正在播放的外語影片或直播（YouTube、Twitch、線上課程、任何播放器）即時變成繁體中文字幕：系統聲音經 BlackHole 複製一份，依序通過 ffmpeg、切句、whisper.cpp 語音辨識、Ollama 翻譯，最後顯示在終端機，並存成逐字稿。
 語音辨識與翻譯全部在本機執行，不下載影片、不上傳聲音；預設同時支援英文與日文（每句自動判斷），用來解決「直播或課程沒有中文字幕、聽力跟不上」的問題。
 
 * 白話版
@@ -15,40 +15,38 @@ Note: streamTranslater 線上影片與直播即時字幕翻譯
 1. **聽**：把電腦正在播的聲音複製一份給自己聽，你的耳機照常有聲音。
 2. **辨識**：講者一停頓，就把剛才那句話的聲音變成英文或日文的文字。
 3. **翻譯**：把文字翻成繁體中文，一個字一個字跳出來。
-4. **記錄**：字幕顯示在終端機（打指令的視窗）和一個可以置頂的小視窗，並存成逐字稿（每句話的文字紀錄）。
+4. **記錄**：字幕顯示在終端機（打指令的視窗），並存成逐字稿（每句話的文字紀錄）。
 
 裝好以後（見「第一次導入」），每次看影片前一句：
 
 ```bash=
-./run.sh start
+./tint.sh start
 ```
 
 接著打開影片，講者說完一句約 2 到 4 秒後出現中文；按 `Ctrl-C` 結束，逐字稿留在 `transcripts/`。想自己查：
 
 ```bash=
-./run.sh test              # 不播影片，用電腦合成的英文語音試跑一遍，看有沒有裝好
-./run.sh start --vu        # 顯示現在收到的音量，沒字幕時先看這個
-./run.sh devices           # 列出電腦上的收音裝置，看有沒有 BlackHole 2ch
+./tint.sh test              # 不播影片，用電腦合成的英文語音試跑一遍，看有沒有裝好
+./tint.sh start --vu        # 顯示現在收到的音量，沒字幕時先看這個
+./tint.sh devices           # 列出電腦上的收音裝置，看有沒有 BlackHole 2ch
 ```
 
-它不做的事：不下載影片、不錄音存檔、不把聲音傳上網；音樂比人聲大的影片（MV、遊戲實況）字幕會出得很慢；選用的 `./summarize.sh` 摘要會把逐字稿文字交給雲端的 Claude 處理，那一步不是離線的。要先有的東西：一台 Mac，以及 ffmpeg、whisper.cpp、Ollama、BlackHole 這四個免費工具。
+它不做的事：不下載影片、不錄音存檔、不把聲音或逐字稿傳上網（選用的 `./summarize.sh` 摘要也只用本機模型）；音樂比人聲大的影片（MV、遊戲實況）字幕會出得很慢。要先有的東西：一台 Mac，以及 ffmpeg、whisper.cpp、Ollama、BlackHole 這四個免費工具。
 
 * 工作流程
 ```mermaid
 sequenceDiagram
     participant User as 使用者
-    participant Run as run.sh
+    participant Run as tint.sh
     participant WS as whisper-server
     participant OL as Ollama
     participant Live as live_subs.py
     participant FF as ffmpeg 與 BlackHole
-    participant Web as 瀏覽器字幕頁
 
-    User->>Run: ./run.sh start
+    User->>Run: ./tint.sh start
     Run->>WS: 沒在跑就啟動，載入 ggml 模型，port 8178
     Run->>OL: POST /api/chat 預熱翻譯模型，keep_alive 3h
     Run->>Live: exec python3 live_subs.py
-    Live->>Web: 開啟本機字幕頁，port 8765
     Live->>FF: 啟動 ffmpeg 讀取 BlackHole 2ch
     User->>FF: 播放影片，聲音經多重輸出裝置分一份到 BlackHole
     loop 每一句話
@@ -58,7 +56,6 @@ sequenceDiagram
         WS-->>Live: 原文與語言
         Live->>OL: POST /api/chat 串流翻譯
         OL-->>Live: 繁體中文逐字回傳
-        Live-->>Web: SSE 推送原文與譯文
         Live-->>User: 終端機顯示並寫入 transcripts
     end
     User->>Live: Ctrl-C
@@ -67,15 +64,14 @@ sequenceDiagram
 
 * 檔案結構
 ```bash
-streamTranslater/                       # git clone 下來的專案目錄
+TranslatorINTerminal/                   # git clone 下來的專案目錄
 ├── .gitignore                          # 排除 config.env、glossary.txt、逐字稿、log、模型權重
 ├── LICENSE                             # MIT
 ├── README.md                           # 專案首頁說明
 ├── playbook.md                         # 本文件：HackMD 操作手冊
-├── run.sh                              # 啟動器：start / test / devices / warm / stop / route
+├── tint.sh                             # 啟動器：start / test / devices / warm / stop / route
 ├── live_subs.py                        # 主程式：擷取、切句、辨識、翻譯、顯示、存檔（只用標準函式庫）
-├── overlay.html                        # 瀏覽器字幕頁，含置頂浮動視窗
-├── summarize.sh                        # 看完後用 Claude Code 產生重點摘要
+├── summarize.sh                        # 看完後用本機 Ollama 模型產生重點摘要
 ├── config.env.example                  # 設定範例；複製成 config.env（不進 git）
 ├── glossary.example.txt                # 詞彙表範例；複製成 glossary.txt（不進 git）
 ├── prompts/
@@ -86,7 +82,8 @@ streamTranslater/                       # git clone 下來的專案目錄
 │   └── Modelfile.hy-mt2-1.8b           # Hy-MT2 1.8B 的 Ollama Modelfile
 ├── tools/
 │   ├── create-multi-output.swift       # 建立「喇叭 + BlackHole」多重輸出裝置
-│   └── export_transcript.py            # 把 .jsonl 逐字稿轉成終端機排版的 .txt
+│   ├── export_transcript.py            # 把 .jsonl 逐字稿轉成終端機排版的 .txt
+│   └── summarize_local.py              # summarize.sh 的實際程式：分段整理再合併成摘要（只用標準函式庫）
 ├── logs/                               # 執行時產生：whisper-server.log、whisper-server.pid、test-speech.aiff
 └── transcripts/                        # 執行時產生：逐字稿 日期-時間.txt 與 .jsonl
 ```
@@ -96,9 +93,9 @@ streamTranslater/                       # git clone 下來的專案目錄
 # 第一次使用：先完成「前置需求與安裝」與「第一次導入」
 
 # 每次使用
-cd streamTranslater
-./run.sh start          # 啟動後打開要看的影片；Ctrl-C 結束，逐字稿在 transcripts/
-./run.sh stop           # 看完後關掉背景的 whisper-server
+cd TranslatorINTerminal
+./tint.sh start          # 啟動後打開要看的影片；Ctrl-C 結束，逐字稿在 transcripts/
+./tint.sh stop           # 看完後關掉背景的 whisper-server
 ```
 
 
@@ -116,14 +113,13 @@ cd streamTranslater
 | Ollama | 實測 0.40.15 | 在 port 11434 跑翻譯用的 LLM |
 | 翻譯模型 | 預設 `qwen3:8b` | 可換成 Hy-MT2、TranslateGemma 等，見[換翻譯模型](#換翻譯模型) |
 | BlackHole 2ch | 實測 0.7.1 | 虛擬音訊裝置，把系統聲音複製一份給程式 |
-| Google Chrome | 116 以上（選配） | 置頂浮動字幕用到 Document Picture-in-Picture |
 | OpenCC | 實測 1.4.2（選配） | 翻譯專用模型輸出夾雜簡體字時自動轉成繁體 |
 
 「實測」欄是撰寫本文件時開發機上的版本，不是最低需求。
 
 ### 核心設計理念
 
-1. **全程本機、私密**：辨識與翻譯都在本機；`whisper-server` 與字幕網頁都只綁在 `127.0.0.1`。唯一會把文字送出去的是選用的 `./summarize.sh`（逐字稿交給 Claude Code）。
+1. **全程本機、私密**：辨識、翻譯與會後摘要都在本機；`whisper-server` 只綁在 `127.0.0.1`，`live_subs.py` 不開任何伺服器，沒有任何一步會把聲音或文字送出去。
 2. **不碰影片本身**：只收聽系統正在播放的聲音，不下載、不解析串流網址，所以任何播放器或網頁播放器都能用。
 3. **先切句再辨識**：以 20 ms 為單位算音量，加上會自動適應的噪音底線，停頓 0.7 秒就送出一句；長句在短停頓處切開，最長 12 秒。
 4. **翻譯逐字浮現**：以串流方式呼叫 Ollama，中文不必等整句翻完才出現。
@@ -168,23 +164,23 @@ ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 | grep -i blac
 
 本章以流程圖說明每支腳本與設定檔的行為，不貼原始碼；實際內容以 repo 內的檔案為準（各小節第一行即路徑）。
 
-### run.sh
+### tint.sh
 
 > [!Important]
-> **`run.sh`：** 啟動器。載入 `config.env`、補上預設值，再依子指令啟動 `whisper-server`、預熱 Ollama 模型、執行 `live_subs.py`。
+> **`tint.sh`：** 啟動器。載入 `config.env`、補上預設值，再依子指令啟動 `whisper-server`、預熱 Ollama 模型、執行 `live_subs.py`。
 
 子指令分派：
 
 ```mermaid
 flowchart TD
-    A["./run.sh 子指令 其餘參數"] --> B{"專案目錄有 config.env？"}
+    A["./tint.sh 子指令 其餘參數"] --> B{"專案目錄有 config.env？"}
     B -->|有| C["set -a 後 source config.env<br/>檔內每個鍵都匯出成環境變數"]
     B -->|沒有| D
     C --> D["還沒有值的鍵補預設值<br/>WHISPER_PORT=8178、WHISPER_THREADS=4、WHISPER_LANG=en,ja<br/>OLLAMA_MODEL=qwen3:8b、OLLAMA_URL 指向本機 11434<br/>WHISPER_URL 固定為本機的 WHISPER_PORT"]
     D --> E["mkdir -p logs transcripts"]
     E --> F{"子指令，省略時為 start"}
-    F -->|start| G["require ffmpeg<br/>start_whisper 再 warm_ollama<br/>exec python3 live_subs.py 其餘參數"]
-    F -->|test| H["require ffmpeg<br/>start_whisper 再 warm_ollama<br/>say -o logs/test-speech.aiff 合成一段英文語音<br/>exec python3 live_subs.py --file logs/test-speech.aiff 其餘參數"]
+    F -->|start| G["banner 印 TINT 標題<br/>require ffmpeg<br/>start_whisper 再 warm_ollama<br/>exec python3 live_subs.py 其餘參數"]
+    F -->|test| H["banner 印 TINT 標題<br/>require ffmpeg<br/>start_whisper 再 warm_ollama<br/>say -o logs/test-speech.aiff 合成一段英文語音<br/>exec python3 live_subs.py --file logs/test-speech.aiff 其餘參數"]
     F -->|devices| I["require ffmpeg<br/>python3 live_subs.py --list-devices"]
     F -->|warm| J["warm_ollama"]
     F -->|stop| K["stop_whisper"]
@@ -239,7 +235,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["./run.sh route 耳機名稱"] --> B{"有給名稱？"}
+    A["./tint.sh route 耳機名稱"] --> B{"有給名稱？"}
     B -->|沒有| B1["印 usage 那一行<br/>結束碼 1"]
     B -->|有| C{"command -v swift 找得到？"}
     C -->|否| C1["Missing dependency: swift  (install Xcode or the Command Line Tools)<br/>結束碼 1"]
@@ -256,7 +252,12 @@ flowchart TD
 | `stop` | 關閉 `whisper-server` |
 | `route "名稱"` | 換耳機後重建多重輸出裝置，名稱用耳機在系統裡顯示的名稱 |
 
-`run.sh` 讀的環境變數與預設值見[環境設定檔](#環境設定檔)。
+`tint.sh` 讀的環境變數與預設值見[環境設定檔](#環境設定檔)。
+
+> [!Note]
+> **啟動時的 TINT 標題**
+>
+> `start` 與 `test` 一開始會印一次 TINT 標題字樣，之後開始辨識與翻譯時不會再出現。輸出被導向檔案或管線（不是終端機）時不印，其他子指令也不印。
 
 > [!Note]
 > **為什麼換語言不用重啟 whisper-server？**
@@ -264,19 +265,19 @@ flowchart TD
 > `whisper-server` 啟動時帶的 `-l` 只是預設值，`live_subs.py` 每一句請求都會自己指定語言。所以 server 已經在跑時改 `--lang`，下一句就生效。
 
 > [!Warning]
-> **換 whisper 模型、執行緒數或 port 要先 `./run.sh stop`**
+> **換 whisper 模型、執行緒數或 port 要先 `./tint.sh stop`**
 >
 > `start` 看到 port 已經有回應就直接沿用現有的 `whisper-server`，不會套用新的 `WHISPER_MODEL`、`WHISPER_THREADS`。另外 `stop` 只關 `whisper-server`；Ollama 的翻譯模型會留在記憶體 3 小時後自動卸載，想立刻釋放可執行 `ollama stop 模型名`。
 
 > [!Warning]
 > **`config.env` 會蓋過指令前綴的環境變數**
 >
-> `run.sh` 是用 `source` 載入 `config.env`，檔內有寫的鍵一律以檔案為準。`config.env` 裡有 `OLLAMA_MODEL=...` 這一行時，`OLLAMA_MODEL=hy-mt2:7b ./run.sh start` 不會生效；要臨時切換，先把 `config.env` 的那一行刪掉或註解。
+> `tint.sh` 是用 `source` 載入 `config.env`，檔內有寫的鍵一律以檔案為準。`config.env` 裡有 `OLLAMA_MODEL=...` 這一行時，`OLLAMA_MODEL=hy-mt2:7b ./tint.sh start` 不會生效；要臨時切換，先把 `config.env` 的那一行刪掉或註解。
 
 ### live_subs.py
 
 > [!Important]
-> **`live_subs.py`：** 主程式。擷取音訊、切句、呼叫 `whisper-server` 與 Ollama、輸出到終端機與字幕網頁、寫逐字稿。通常由 `./run.sh start` 執行，也可以直接 `python3 live_subs.py`。
+> **`live_subs.py`：** 主程式。擷取音訊、切句、呼叫 `whisper-server` 與 Ollama、輸出到終端機、寫逐字稿。通常由 `./tint.sh start` 執行，也可以直接 `python3 live_subs.py`。
 
 啟動流程：
 
@@ -288,24 +289,19 @@ flowchart TD
     C -->|沒有| D{"--lang 寫法正確？"}
     D -->|否| D1["紅字印 --lang needs a whisper language code 開頭的訊息<br/>結束碼 2"]
     D -->|是| E{"60 秒內連得上 whisper-server？<br/>等待時印 Waiting for whisper-server"}
-    E -->|否| E1["whisper-server not reachable at 位址. Start it with ./run.sh start<br/>結束碼 1"]
+    E -->|否| E1["whisper-server not reachable at 位址. Start it with ./tint.sh start<br/>結束碼 1"]
     E -->|是| F{"需要翻譯時<br/>15 秒內連得上 Ollama？"}
     F -->|連不上| F1["Ollama not reachable at 位址.<br/>結束碼 1"]
     F -->|連得上或不需要翻譯| G["load_glossary 讀 glossary.txt<br/>檔案不存在就退回同目錄的 glossary.example.txt"]
     G --> H["印 Speech language 一行<br/>決定 prompt style 與 opencc 設定<br/>印 Translator 一行"]
-    H --> I{"有 --no-web？"}
-    I -->|有| K
-    I -->|沒有| J["在 127.0.0.1 的 --web-port 開字幕網頁伺服器<br/>印 Overlay 網址<br/>沒加 --no-open 就用 open 開瀏覽器"]
-    J -. port 被占用 .-> J1["紅字印 Overlay server disabled<br/>程式不中止，只是沒有網頁字幕"]
-    J --> K["在 --out-dir 開啟 日期-時間.jsonl 與 .txt<br/>印 Transcript 路徑"]
-    J1 --> K
+    H --> K["在 --out-dir 開啟 日期-時間.jsonl 與 .txt<br/>印 Transcript 路徑"]
     K --> L{"有 --file？"}
     L -->|有| M["ffmpeg -re -i 檔案<br/>加了 --fast 就不帶 -re"]
     L -->|沒有| N["pick_device 選輸入裝置<br/>ffmpeg -f avfoundation -i :索引"]
     M --> O["ffmpeg 輸出 -ac 1 -ar 16000 -f s16le pipe:1<br/>印 Listening on 來源  (Ctrl-C to stop)"]
     N --> O
     O --> P["啟動 capture、asr、translate 三條執行緒"]
-    P --> Q["Ctrl-C 或音訊結束<br/>終止 ffmpeg、關閉網頁伺服器與逐字稿檔<br/>印 Saved 與兩個逐字稿路徑，結束碼 0"]
+    P --> Q["Ctrl-C 或音訊結束<br/>終止 ffmpeg、關閉逐字稿檔<br/>印 Saved 與兩個逐字稿路徑，結束碼 0"]
 ```
 
 輸入裝置的選法（`pick_device`）：
@@ -374,18 +370,18 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["從翻譯佇列取出一句"] --> B["終端機印 [時:分:秒] 原文<br/>SSE 推送 type=en"]
+    A["從翻譯佇列取出一句"] --> B["終端機印 [時:分:秒] 原文"]
     B --> C{"有 --no-translate？"}
     C -->|有| H
     C -->|沒有| D["依 prompt style 組訊息<br/>POST Ollama 的 /api/chat<br/>stream=true、keep_alive=3h"]
-    D --> E["每收到一段譯文就接在 → 後面印出<br/>SSE 推送 type=zh、done=false"]
+    D --> E["每收到一段譯文就接在 → 後面印出"]
     D -. HTTP 錯誤或 180 秒逾時 .-> D1["紅字印 !! translate: 錯誤訊息<br/>已收到的部分照用，程式繼續"]
     E --> F["clean_zh 去掉 think 區塊、<br/>翻譯： 這類前綴與最外層引號"]
     D1 --> F
     F --> G{"opencc 設定不是 off<br/>而且轉換後文字有變？"}
     G -->|是| G1["多印一行 ⇒ 轉換後的譯文"]
     G -->|否| H
-    G1 --> H["印耗時列 seg 與 asr，有翻譯時再加翻譯與首字<br/>有翻譯時 SSE 推送 type=zh、done=true<br/>.jsonl 與 .txt 各寫入一筆"]
+    G1 --> H["印耗時列 seg 與 asr，有翻譯時再加翻譯與首字<br/>.jsonl 與 .txt 各寫入一筆"]
 ```
 
 提示詞格式（`--prompt-style`，`auto` 時依模型名稱判斷）：
@@ -418,9 +414,6 @@ flowchart TD
 | `--list-devices` | 關 | 列出音訊裝置後結束 |
 | `--whisper-url` | `WHISPER_URL`，否則本機的 `WHISPER_PORT`（8178） | `whisper-server` 位址 |
 | `--ollama-url` | `OLLAMA_URL` 或 `http://127.0.0.1:11434` | Ollama 位址 |
-| `--web-port` | 8765 | 字幕網頁 port |
-| `--no-web` | 關 | 不開字幕網頁伺服器 |
-| `--no-open` | 關 | 開伺服器但不自動開瀏覽器 |
 | `--threshold-db` | -60 | 判定為語音的最低音量（dBFS）。多重輸出裝置會把喇叭音量套用到 BlackHole 那一份，所以預設值很低；麥克風收音時由自適應噪音底線（底線加 15 dB）接手 |
 | `--silence-ms` | 700 | 停頓多久算一句結束。太短會把一句切成兩半 |
 | `--soft-cut-s` | 7 | 超過這個長度後，遇到短停頓就切句 |
@@ -439,40 +432,6 @@ flowchart TD
 | 0 | 正常結束（`Ctrl-C`、音訊檔播完、`--list-devices`） |
 | 1 | 連不上 `whisper-server` 或 Ollama、找不到指定的音訊裝置、ffmpeg 列不出任何裝置 |
 | 2 | `--lang` 寫法錯誤，或參數不認得 |
-
-字幕網頁的本機端點（只綁 `127.0.0.1`，給 `overlay.html` 用，也可以拿來接自己的顯示工具）：
-
-| 路徑 | 回應 |
-|------|------|
-| `GET /` | `overlay.html` 的內容（`text/html`）；檔案不見時回 `<h1>overlay.html missing</h1>` |
-| `GET /state` | 最近 12 句的目前狀態（JSON 陣列） |
-| `GET /events` | Server-Sent Events 串流，每個事件一行 `data:` 加 JSON；閒置 15 秒送一次 `: ping` |
-| 其他 | 404，內容為 `not found` |
-
-`GET /state` 沒有參數也沒有 body。回應為 200，`Content-Type: application/json; charset=utf-8`：
-
-```json
-[
-  {"id": 1, "t": "20:15:02", "en": "Welcome back to the channel.", "zh": "歡迎回到本頻道。", "done": true},
-  {"id": 2, "t": "20:15:06", "en": "In today's video we are going to look at how a GPU schedules work.", "zh": "今天的影片我們要來看", "done": false}
-]
-```
-
-`GET /events` 沒有參數也沒有 body。回應為 200，`Content-Type: text/event-stream; charset=utf-8`，連線保持開啟。一句話從出現到翻完的完整事件順序：
-
-```text
-: connected
-
-data: {"type": "en", "id": 2, "t": "20:15:06", "text": "In today's video we are going to look at how a GPU schedules work."}
-
-data: {"type": "zh", "id": 2, "text": "", "done": false}
-
-data: {"type": "zh", "id": 2, "text": "今天的影片我們要來看", "done": false}
-
-data: {"type": "zh", "id": 2, "text": "今天的影片我們要來看 GPU 是怎麼排程工作的。", "done": true}
-
-: ping
-```
 
 逐字稿格式（兩個檔同名、同時寫入，每句寫完立刻存檔）：
 
@@ -505,33 +464,6 @@ data: {"type": "zh", "id": 2, "text": "今天的影片我們要來看 GPU 是怎
 >
 > 檔名只精確到分鐘，而且以附加模式開啟。同一分鐘內重啟，新的句子會接在同一個檔案後面，不會覆蓋。
 
-### overlay.html
-
-> [!Important]
-> **`overlay.html`：** 字幕網頁，由 `live_subs.py` 在 `http://127.0.0.1:8765/` 提供。單一檔案，沒有外部相依。
-
-```mermaid
-flowchart TD
-    A["瀏覽器開啟字幕頁<br/>狀態列顯示 連線中…"] --> B["fetch /state 補上最近的句子"]
-    B --> C["EventSource 連上 /events<br/>狀態列顯示 已連線"]
-    C --> D["每收到一筆事件就更新該句<br/>畫面顯示最新 3 句，頁面內最多保留 30 句"]
-    C -. 連線中斷 .-> C1["狀態列顯示 連線中斷，重試中…<br/>瀏覽器自動重連"]
-    D --> E{"按下 浮動置頂視窗"}
-    E -->|瀏覽器不支援| E1["狀態列顯示 此瀏覽器不支援浮動視窗（需 Chrome 116 以上）"]
-    E -->|支援| F["documentPictureInPicture.requestWindow 開 960x250 的視窗<br/>把字幕區塊搬進去<br/>狀態列顯示 字幕顯示在浮動視窗中"]
-    F --> G["關掉浮動視窗<br/>字幕搬回分頁，狀態列顯示 浮動視窗已關閉，字幕移回此分頁"]
-    E -. 開啟失敗 .-> E2["狀態列顯示 無法開啟浮動視窗 與錯誤訊息"]
-```
-
-| 按鈕 | 鍵盤 | 作用 |
-|------|------|------|
-| 浮動置頂視窗 | 無 | 開一個永遠在最上層的小視窗，可拖到影片畫面上方 |
-| A− | `-` | 字體縮小 4 px，最小 16 px |
-| A+ | `+` 或 `=` | 字體放大 4 px，最大 96 px |
-| 清空 | 無 | 清掉畫面上的句子（不影響逐字稿檔） |
-
-字體大小預設 34 px，存在瀏覽器的 localStorage（鍵 `subs-fs`），下次開啟沿用。翻譯還沒回來的句子顯示「翻譯中…」，翻譯進行中句尾有游標符號。
-
 ### models/download.sh
 
 > [!Important]
@@ -558,7 +490,7 @@ flowchart TD
 > [!Note]
 > **為什麼先存成 `.part`？**
 >
-> 下載到一半中斷時，正式檔名不會出現，`run.sh` 的 `pick_model` 就不會挑到壞掉的模型檔。`.bin` 與 `.part` 都列在 `.gitignore`，不會進版本控制。
+> 下載到一半中斷時，正式檔名不會出現，`tint.sh` 的 `pick_model` 就不會挑到壞掉的模型檔。`.bin` 與 `.part` 都列在 `.gitignore`，不會進版本控制。
 
 ### tools/create-multi-output.swift
 
@@ -611,7 +543,7 @@ flowchart TD
 > [!Warning]
 > **與 meetingTranslater 共用同一個裝置**
 >
-> 裝置的 UID 固定為 `meetingtranslater.multi-output`，與姊妹專案 meetingTranslater 相同。在這裡執行 `--remove` 或 `./run.sh route` 會刪掉、重建兩個專案共用的那一個裝置。
+> 裝置的 UID 固定為 `meetingtranslater.multi-output`，與姊妹專案 meetingTranslater 相同。在這裡執行 `--remove` 或 `./tint.sh route` 會刪掉、重建兩個專案共用的那一個裝置。
 
 ### tools/export_transcript.py
 
@@ -640,58 +572,92 @@ flowchart TD
 ### summarize.sh
 
 > [!Important]
-> **`summarize.sh`：** 用 Claude Code 的非互動模式讀逐字稿，依 `prompts/summarize.txt` 產出重點摘要。
+> **`summarize.sh`：** 用本機的 Ollama 模型讀逐字稿，依 `prompts/summarize.txt` 產出重點摘要；逐字稿不會離開這台 Mac。它只負責載入 `config.env`，實際工作由 `tools/summarize_local.py` 完成。
 
 ```mermaid
 flowchart TD
-    A["./summarize.sh transcripts/日期-時間.txt"] --> B{"有給逐字稿路徑？"}
-    B -->|沒有| B1["印 usage 那一行<br/>結束碼 1"]
-    B -->|有| C["輸出檔為逐字稿路徑去掉副檔名<br/>再加上 -summary.md"]
-    C --> D["claude -p 帶入 prompts/summarize.txt 的內容<br/>逐字稿從 stdin 送入<br/>stdout 寫到輸出檔"]
-    D --> E{"claude 成功？"}
-    E -->|是| F["印 Summary written to 輸出檔路徑"]
-    E -->|否| G["腳本立刻中止，結束碼為 claude 的結束碼<br/>輸出檔已被清空或只有部分內容"]
+    A["./summarize.sh transcripts/日期-時間.txt"] --> B["載入 config.env<br/>OLLAMA_URL、OLLAMA_MODEL、SUMMARY_MODEL、SUMMARY_NUM_CTX"]
+    B --> C{"逐字稿存在且有內容？"}
+    C -->|否| C1["印錯誤訊息<br/>結束碼 2"]
+    C -->|是| D{"Ollama 有在跑、模型已下載？"}
+    D -->|否| D1["印錯誤訊息與處理方式<br/>結束碼 1"]
+    D -->|是| E["去掉每句下方的耗時行<br/>估算 token 數"]
+    E --> F{"放得進上下文視窗？"}
+    F -->|是| G["提示詞加整份逐字稿<br/>一次交給模型"]
+    F -->|否| H["在句子邊界切成數段<br/>每段整理成帶時間戳的筆記<br/>再把全部筆記加提示詞合併成摘要"]
+    G --> I["寫成 日期-時間-summary.md<br/>同名舊檔先改名為 .md.bak"]
+    H --> I
+    I --> J["印 Summary written to 輸出檔路徑"]
 ```
 
 | 參數 | 作用 |
 |------|------|
 | 逐字稿路徑（必填） | 通常是 `transcripts/日期-時間.txt`；輸出寫到同目錄的 `日期-時間-summary.md` |
+| `-o`、`--out` | 指定輸出檔 |
+| `--model` | 摘要用的 Ollama 模型；預設 `SUMMARY_MODEL`，沒設就用 `OLLAMA_MODEL` |
+| `--num-ctx` | 向 Ollama 要求的上下文長度，至少 16384；預設 `SUMMARY_NUM_CTX`，沒設是 32768 |
+| `--chunk-tokens` | 強制分段，每段最多這麼多（估計的）tokens |
+| `--prompt` | 改用其他提示詞檔，預設 `prompts/summarize.txt` |
+| `--plan` | 只印出會怎麼處理（一次或分幾段），不呼叫模型 |
+
+結束碼：0 成功；1 Ollama 沒在跑、模型沒下載或模型回應失敗；2 用法錯誤（沒給逐字稿、檔案不存在或沒有內容、`--num-ctx` 太小）；130 按了 `Ctrl-C`。
+
+> [!Note]
+> **耗時與記憶體（開發機實測）**
+>
+> 開發機是 48 GB 的 Apple Silicon，模型為 Qwen 27B 4-bit（載入後約 15.6 GB）。讀入逐字稿約每秒 500 個 token，輸出約每秒 17 個 token。
+>
+> | 情況 | 實測 |
+> |------|------|
+> | 一次處理：輸入 4,030 tokens、輸出 1,796 tokens | 1 分 51 秒 |
+> | 一次處理：輸入 23,760 tokens、輸出 1,938 tokens（`SUMMARY_NUM_CTX=65536`） | 2 分 50 秒，記憶體升到約 21 GB |
+> | 同一份約 4,000 tokens 的逐字稿強制切成 4 段再合併 | 4 分 35 秒（每段筆記約 40 秒，合併 2 分 08 秒） |
+>
+> 逐字稿每多 1000 個 token，記憶體約再多 0.2 GB（KV 快取）。真實影片的摘要通常比測試長，輸出時間會跟著增加；一小時的內容一次處理約 3 到 6 分鐘，需要分段時每段再多約 1 到 2 分鐘。
 
 > [!Warning]
-> **會覆寫既有的摘要，而且逐字稿文字會離開本機**
+> **同名摘要會被取代，舊檔留一份 `.bak`**
 >
-> 輸出檔一開始就被清空再寫入，同名的 `-summary.md` 會被蓋掉。另外這一步是把逐字稿全文交給 Claude Code（雲端服務），是整個專案唯一不離線的環節；內容不方便外流時不要用，改把 `prompts/summarize.txt` 與逐字稿交給本機的 LLM。
+> 輸出檔已存在時，舊檔先改名成 `日期-時間-summary.md.bak`（只保留最近一份），再寫入新的摘要。寫到一半失敗或按 `Ctrl-C` 時不會動到舊檔。
+
+> [!Warning]
+> **本機模型的摘要要對照逐字稿確認**
+>
+> 小模型比雲端大模型容易漏掉細節或寫錯數字，摘要裡的名詞、數字與時間戳請抽查。`SUMMARY_NUM_CTX` 設太大而記憶體不夠時，Ollama 會變慢甚至載入失敗，調小即可，太長的逐字稿會自動改成分段處理。
 
 ### 環境設定檔
 
 > [!Important]
-> **`config.env`：** 放在專案目錄（與 `run.sh` 同一層）的 `KEY=VALUE` 設定檔，由 `config.env.example` 複製而來，不進 git。沒有這個檔時全部使用預設值。
+> **`config.env`：** 放在專案目錄（與 `tint.sh` 同一層）的 `KEY=VALUE` 設定檔，由 `config.env.example` 複製而來，不進 git。沒有這個檔時全部使用預設值。
 
 | 鍵 | 預設值 | 影響 | 誰會讀 |
 |------|------|------|------|
-| `OLLAMA_MODEL` | `qwen3:8b` | 翻譯模型；名稱同時決定提示詞格式（`--prompt-style auto`） | `run.sh`（預熱）、`live_subs.py`（`--model` 的預設） |
-| `OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama 位址；Ollama 跑在別台機器時修改 | `run.sh`、`live_subs.py` |
-| `WHISPER_LANG` | `en,ja` | 影片語言：單一代碼、逗號清單或 `auto` | `run.sh`（啟動 `whisper-server` 的 `-l`）、`live_subs.py`（`--lang` 的預設） |
-| `WHISPER_MODEL` | 空白 | whisper 模型路徑；空白時自動挑 `models/` 內的 large-v3-turbo，其次 q5_0，再其次任何 `ggml-*.bin` | 只有 `run.sh` |
-| `WHISPER_PORT` | `8178` | `whisper-server` 的 port | `run.sh`、`live_subs.py`（組出 `--whisper-url` 的預設） |
-| `WHISPER_THREADS` | `4` | `whisper-server` 使用的 CPU 執行緒數 | 只有 `run.sh` |
+| `OLLAMA_MODEL` | `qwen3:8b` | 翻譯模型；名稱同時決定提示詞格式（`--prompt-style auto`） | `tint.sh`（預熱）、`live_subs.py`（`--model` 的預設）、`summarize.sh`（沒設 `SUMMARY_MODEL` 時的摘要模型） |
+| `OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama 位址；Ollama 跑在別台機器時修改 | `tint.sh`、`live_subs.py`、`summarize.sh` |
+| `SUMMARY_MODEL` | 空白 | 摘要用的 Ollama 模型；空白時沿用 `OLLAMA_MODEL` | 只有 `summarize.sh`（`--model` 的預設） |
+| `SUMMARY_NUM_CTX` | `32768` | 摘要時向 Ollama 要求的上下文長度，至少 16384；越大越能把長逐字稿一次處理，記憶體用量也越高 | 只有 `summarize.sh`（`--num-ctx` 的預設） |
+| `WHISPER_LANG` | `en,ja` | 影片語言：單一代碼、逗號清單或 `auto` | `tint.sh`（啟動 `whisper-server` 的 `-l`）、`live_subs.py`（`--lang` 的預設） |
+| `WHISPER_MODEL` | 空白 | whisper 模型路徑；空白時自動挑 `models/` 內的 large-v3-turbo，其次 q5_0，再其次任何 `ggml-*.bin` | 只有 `tint.sh` |
+| `WHISPER_PORT` | `8178` | `whisper-server` 的 port | `tint.sh`、`live_subs.py`（組出 `--whisper-url` 的預設） |
+| `WHISPER_THREADS` | `4` | `whisper-server` 使用的 CPU 執行緒數 | 只有 `tint.sh` |
 
 同一個設定的優先順序，前面的蓋過後面的：
 
 | 執行方式 | 優先順序 |
 |------|------|
-| `./run.sh start ...` | `config.env` 的值 → 執行前已有的環境變數 → 內建預設值 |
+| `./tint.sh start ...` | `config.env` 的值 → 執行前已有的環境變數 → 內建預設值 |
 | `python3 live_subs.py ...` | 命令列參數 → 環境變數 → `config.env` 的值 → 內建預設值 |
+| `./summarize.sh ...` | 命令列參數 → `config.env` 的值 → 執行前已有的環境變數 → 內建預設值 |
 
 > [!Note]
-> **`./run.sh start` 後面的參數只影響 `live_subs.py`**
+> **`./tint.sh start` 後面的參數只影響 `live_subs.py`**
 >
-> 例如 `./run.sh start --model hy-mt2:7b` 會用 `hy-mt2:7b` 翻譯，但 `run.sh` 預熱的仍是 `OLLAMA_MODEL` 指定的模型。要換模型請改 `config.env`，兩邊才會一致。
+> 例如 `./tint.sh start --model hy-mt2:7b` 會用 `hy-mt2:7b` 翻譯，但 `tint.sh` 預熱的仍是 `OLLAMA_MODEL` 指定的模型。要換模型請改 `config.env`，兩邊才會一致。
 
 > [!Warning]
 > **`WHISPER_MODEL` 的相對路徑以執行當下的目錄為準**
 >
-> `WHISPER_MODEL=models/ggml-large-v3-turbo-q5_0.bin` 只有在專案目錄下執行 `./run.sh` 時找得到檔案。從其他目錄執行請寫完整路徑。
+> `WHISPER_MODEL=models/ggml-large-v3-turbo-q5_0.bin` 只有在專案目錄下執行 `./tint.sh` 時找得到檔案。從其他目錄執行請寫完整路徑。
 
 ### 詞彙表
 
@@ -739,7 +705,7 @@ TranslateGemma 的模板固定，翻譯時不使用詞彙表（辨識仍會用�
 ### 摘要提示詞
 
 > [!Important]
-> **`prompts/summarize.txt`：** `summarize.sh` 交給 Claude Code 的提示詞，決定摘要的章節與格式。要調整摘要內容就改這個檔。
+> **`prompts/summarize.txt`：** `summarize.sh` 交給本機模型的提示詞，決定摘要的章節與格式。要調整摘要內容就改這個檔；逐字稿太長而分段處理時，每一段的筆記與最後的合併也依這個檔的章節整理，不必另外維護。
 
 | 章節 | 內容 |
 |------|------|
@@ -749,7 +715,7 @@ TranslateGemma 的模板固定，翻譯時不使用詞彙表（辨識仍會用�
 | 提到的名詞、產品、人物與資源 | 條列並附簡短說明，含影片中念出的網址、指令、數據 |
 | 辨識可疑段落 | 語音辨識可能錯誤、數字或名稱不確定、翻譯語意不通的片段，附時間戳 |
 
-提示詞同時要求以繁體中文（台灣用語）輸出、技術名詞保留原文，並忽略逐字稿中每段下方的 seg、asr、翻譯耗時。
+提示詞同時要求以繁體中文（台灣用語）輸出、技術名詞保留原文，並忽略逐字稿中每段下方的 seg、asr、翻譯耗時（本機流程在送進模型前就已經把這些耗時行去掉）。
 
 
 ## 第一次導入
@@ -763,12 +729,12 @@ TranslateGemma 的模板固定，翻譯時不使用詞彙表（辨識仍會用�
 
 ```bash=
 # 1. 取得專案（下載即可用，不需編譯；live_subs.py 只用 Python 標準函式庫）
-git clone https://github.com/ShibaYui/streamTranslater.git
-cd streamTranslater
+git clone https://github.com/ShibaYui/streamTranslater.git TranslatorINTerminal
+cd TranslatorINTerminal
 
 # 2. 下載 whisper 辨識模型到 models/（預設 large-v3-turbo，1.6 GB）
 ./models/download.sh
-#    想省空間改抓 574 MB 的量化版（兩個都有時 run.sh 優先用 1.6 GB 版）
+#    想省空間改抓 574 MB 的量化版（兩個都有時 tint.sh 優先用 1.6 GB 版）
 ./models/download.sh q5_0
 
 # 3. 下載翻譯模型（預設 qwen3:8b；其他選擇見「換翻譯模型」）
@@ -787,13 +753,11 @@ ollama list
 |------|------|------|----------|
 | ffmpeg | 實測 9.0.2 | 必要：讀取音訊裝置 | 見[前置需求與安裝](#前置需求與安裝) |
 | whisper.cpp | 實測 1.9.6 | 必要：提供 `whisper-server` | 見[前置需求與安裝](#前置需求與安裝) |
-| Ollama | 實測 0.40.15 | 必要：跑翻譯模型（只要原文字幕、加 `--no-translate` 時可不裝） | 見[前置需求與安裝](#前置需求與安裝) |
-| BlackHole 2ch | 實測 0.7.1 | 必要：收系統聲音（`./run.sh test` 與麥克風收音不需要） | 見[前置需求與安裝](#前置需求與安裝) |
+| Ollama | 實測 0.40.15 | 必要：跑翻譯模型與會後摘要（只要原文字幕、不做摘要、加 `--no-translate` 時可不裝） | 見[前置需求與安裝](#前置需求與安裝) |
+| BlackHole 2ch | 實測 0.7.1 | 必要：收系統聲音（`./tint.sh test` 與麥克風收音不需要） | 見[前置需求與安裝](#前置需求與安裝) |
 | Python 3 | 實測 3.15.2 | 必要：執行 `live_subs.py`，不需要任何 pip 套件 | Command Line Tools 內附，或 `brew install python` |
-| Command Line Tools（swift） | 實測 Swift 6.4.2 | 選配：一行建立多重輸出裝置、`./run.sh route` | `xcode-select --install` |
+| Command Line Tools（swift） | 實測 Swift 6.4.2 | 選配：一行建立多重輸出裝置、`./tint.sh route` | `xcode-select --install` |
 | OpenCC | 實測 1.4.2 | 選配：翻譯專用模型輸出的簡體字自動轉繁體 | `brew install opencc` |
-| Google Chrome | 116 以上 | 選配：浮動置頂字幕視窗 | `brew install --cask google-chrome` |
-| Claude Code | 不限 | 選配：`./summarize.sh` 重點摘要 | 見[參考資源](#參考資源) |
 
 ### 設定檔位置與影響範圍
 
@@ -817,18 +781,18 @@ cp -n glossary.example.txt glossary.txt
 
 | 設定檔 | 路徑 | 影響的功能 | 詳見 |
 |------|------|------|------|
-| `config.env` | `streamTranslater/config.env` | 翻譯模型、Ollama 位址、影片語言、whisper 模型路徑、port 與執行緒數 | [環境設定檔](#環境設定檔) |
-| `glossary.txt` | `streamTranslater/glossary.txt` | 語音辨識的專有名詞拼法、翻譯用詞 | [詞彙表](#詞彙表) |
-| `Modelfile.hy-mt2-*` | `streamTranslater/models/` | 只在改用 Hy-MT2 翻譯模型時，用來 `ollama create` | [翻譯模型定義檔](#翻譯模型定義檔) |
-| `summarize.txt` | `streamTranslater/prompts/summarize.txt` | `./summarize.sh` 摘要的章節與格式 | [摘要提示詞](#摘要提示詞) |
+| `config.env` | `TranslatorINTerminal/config.env` | 翻譯模型、Ollama 位址、影片語言、whisper 模型路徑、port 與執行緒數、摘要模型與上下文長度 | [環境設定檔](#環境設定檔) |
+| `glossary.txt` | `TranslatorINTerminal/glossary.txt` | 語音辨識的專有名詞拼法、翻譯用詞 | [詞彙表](#詞彙表) |
+| `Modelfile.hy-mt2-*` | `TranslatorINTerminal/models/` | 只在改用 Hy-MT2 翻譯模型時，用來 `ollama create` | [翻譯模型定義檔](#翻譯模型定義檔) |
+| `summarize.txt` | `TranslatorINTerminal/prompts/summarize.txt` | `./summarize.sh` 摘要的章節與格式 | [摘要提示詞](#摘要提示詞) |
 
 執行時另外會產生這些檔案，都不進 git：
 
 | 檔案 | 產生者 | 內容 |
 |------|------|------|
-| `logs/whisper-server.log` | `run.sh` | `whisper-server` 的輸出；每次啟動 server 時重寫 |
-| `logs/whisper-server.pid` | `run.sh` | `whisper-server` 的 PID，`stop` 時刪除 |
-| `logs/test-speech.aiff` | `./run.sh test` | `say` 合成的測試語音 |
+| `logs/whisper-server.log` | `tint.sh` | `whisper-server` 的輸出；每次啟動 server 時重寫 |
+| `logs/whisper-server.pid` | `tint.sh` | `whisper-server` 的 PID，`stop` 時刪除 |
+| `logs/test-speech.aiff` | `./tint.sh test` | `say` 合成的測試語音 |
 | `transcripts/日期-時間.txt`、`.jsonl` | `live_subs.py` | 逐字稿 |
 
 ### 音訊路由設定
@@ -861,7 +825,7 @@ swift tools/create-multi-output.swift --remove
 > - 送進 BlackHole 的聲音會跟著喇叭或耳機的音量一起縮放（實測喇叭音量 38% 時衰減 24.5 dB），看影片時不要把音量調到接近靜音，否則字幕收不到聲音。
 > - 裝置綁的是建立當下的喇叭或耳機。之後改戴其他耳機要重建，見[換耳機](#換耳機)。
 
-全部做完後，照[驗證指令](#驗證指令)跑一次 `./run.sh test` 確認安裝成功。
+全部做完後，照[驗證指令](#驗證指令)跑一次 `./tint.sh test` 確認安裝成功。
 
 
 ## 使用方式
@@ -869,15 +833,15 @@ swift tools/create-multi-output.swift --remove
 ### 每次看影片
 
 ```bash=
-# 1. 啟動（會自動開啟字幕頁 http://127.0.0.1:8765/）
-./run.sh start
+# 1. 啟動（字幕會顯示在這個終端機視窗）
+./tint.sh start
 
-# 2. 打開要看的影片或直播；終端機與字幕頁開始出現原文與中文
+# 2. 打開要看的影片或直播；終端機開始出現原文與中文
 
 # 3. 看完按 Ctrl-C；終端機會印出 Saved: 與兩個逐字稿檔的路徑
 
 # 4. 不再使用時關掉背景的 whisper-server
-./run.sh stop
+./tint.sh stop
 ```
 
 終端機每一句的樣子：
@@ -893,22 +857,22 @@ swift tools/create-multi-output.swift --remove
 - **翻譯**：翻譯總共花的時間；**首字**是第一個中文字出現前等了多久
 - **紅字 `!!` 開頭的行**：單句失敗的訊息（whisper、translate、ffmpeg、ASR backlog），程式會繼續跑
 
-### 置頂浮動字幕
+### 字幕的擺放
 
-用 Chrome 開啟字幕頁後按「浮動置頂視窗」，會開一個永遠在最上層的小視窗，拖到影片畫面上方即可；關掉它字幕會移回分頁。`A−`、`A+`（或鍵盤 `-`、`+`）調整字體大小。
+字幕只出現在終端機：把終端機視窗放在影片旁邊或下方，或放到第二個螢幕；字級用終端機自己的縮放（`⌘ +`、`⌘ -`）調整。
 
 > [!Tip]
-> **影片全螢幕後蓋住浮動視窗**
+> **影片全螢幕後看不到字幕**
 >
-> 改用視窗化播放（把播放器視窗放大即可），浮動視窗才會留在上層。
+> 全螢幕播放時終端機會被擋在另一個桌面空間。改用視窗化播放（把播放器視窗放大即可），或把終端機放到第二個螢幕。
 
 ### 選擇語言
 
 ```bash=
-./run.sh start                     # 預設 --lang en,ja：每句自動判斷是英文還是日文
-./run.sh start --lang ja           # 整支影片都是日文時鎖定，省掉判斷也不會誤判
-./run.sh start --lang en,ja,ko     # 其他組合
-./run.sh start --lang auto         # 在 whisper 支援的全部語言中偵測
+./tint.sh start                     # 預設 --lang en,ja：每句自動判斷是英文還是日文
+./tint.sh start --lang ja           # 整支影片都是日文時鎖定，省掉判斷也不會誤判
+./tint.sh start --lang en,ja,ko     # 其他組合
+./tint.sh start --lang auto         # 在 whisper 支援的全部語言中偵測
 ```
 
 想固定下來就在 `config.env` 設 `WHISPER_LANG=ja`。非英文來源的翻譯品質未逐一實測；一般對話模型與 Hy-MT2 都支援多語輸入。
@@ -940,16 +904,16 @@ ollama create hy-mt2:1.8b -f models/Modelfile.hy-mt2-1.8b
 ollama pull translategemma:12b
 
 # 4. 把 config.env 的 OLLAMA_MODEL 改成要用的模型名（例如 OLLAMA_MODEL=hy-mt2:7b），再啟動
-./run.sh start
+./tint.sh start
 
 # 5. 用 1.8B 時多加這個參數，較能維持繁體
-./run.sh start --mt-prompt-lang zh
+./tint.sh start --mt-prompt-lang zh
 ```
 
 > [!Warning]
 > **臨時切換模型的前提**
 >
-> `OLLAMA_MODEL=hy-mt2:7b ./run.sh start` 這種寫法，只有在 `config.env` 不存在、或裡面沒有 `OLLAMA_MODEL` 那一行時才有效，原因見 [run.sh](#腳本與設定) 一節的說明。
+> `OLLAMA_MODEL=hy-mt2:7b ./tint.sh start` 這種寫法，只有在 `config.env` 不存在、或裡面沒有 `OLLAMA_MODEL` 那一行時才有效，原因見 [tint.sh](#腳本與設定) 一節的說明。
 
 翻譯專用模型的輸出若夾雜簡體字，裝了 OpenCC（`brew install opencc`）就會自動用 `s2t` 轉成繁體；終端機會在原譯文下方多印一行 `⇒` 開頭的轉換結果。
 
@@ -962,7 +926,7 @@ cp -n glossary.example.txt glossary.txt
 # 2. 編輯 glossary.txt：一行一個詞保留原文，或寫成「原文 = 中文」指定譯法
 
 # 3. 重新啟動才會讀到新的詞彙表
-./run.sh start
+./tint.sh start
 ```
 
 寫法與限制見[詞彙表](#詞彙表)。
@@ -980,19 +944,19 @@ cp -n glossary.example.txt glossary.txt
 | 沒有 BlackHole，用麥克風收喇叭聲音 | `--device "MacBook Pro Microphone"` |
 
 ```bash=
-./run.sh start --vu                                              # 顯示即時音量與門檻
-./run.sh start --threshold-db -45 --no-speech-thold 0.5          # 有背景音樂
-./run.sh start --silence-ms 500 --soft-cut-s 5 --max-seg-s 8     # 字幕更快出現
+./tint.sh start --vu                                              # 顯示即時音量與門檻
+./tint.sh start --threshold-db -45 --no-speech-thold 0.5          # 有背景音樂
+./tint.sh start --silence-ms 500 --soft-cut-s 5 --max-seg-s 8     # 字幕更快出現
 ```
 
 ### 換耳機
 
 ```bash=
 # 1. 先接上新的耳機，再用它在系統裡顯示的名稱重建多重輸出裝置
-./run.sh route "EarPods"
+./tint.sh route "EarPods"
 
 # 2. 確認系統輸出是多重輸出裝置，再照常啟動
-./run.sh start
+./tint.sh start
 ```
 
 若系統輸出被切成耳機本身，聲音就不會經過 BlackHole，字幕會收不到。
@@ -1000,11 +964,17 @@ cp -n glossary.example.txt glossary.txt
 ### 看完做重點摘要
 
 ```bash=
-# 產出 transcripts/20260101-2000-summary.md
+# 產出 transcripts/20260101-2000-summary.md（用本機模型，要數分鐘）
 ./summarize.sh transcripts/20260101-2000.txt
+
+# 只看會怎麼處理（一次或分幾段），不呼叫模型
+./summarize.sh transcripts/20260101-2000.txt --plan
+
+# 臨時換一個摘要模型
+./summarize.sh transcripts/20260101-2000.txt --model qwen3:8b
 ```
 
-摘要包含主題、章節時間軸、重點、提到的名詞與資源，以及「辨識可疑段落」。這一步會把逐字稿送到雲端，也會覆寫同名的摘要檔，注意事項見 [summarize.sh](#腳本與設定) 一節。沒有 Claude Code 的話，把 `prompts/summarize.txt` 與逐字稿貼給任何 LLM 即可。
+摘要包含主題、章節時間軸、重點、提到的名詞與資源，以及「辨識可疑段落」。這一步只用本機的 Ollama 模型，逐字稿不會離開這台 Mac；同名的摘要會先備份成 `.bak`。耗時、長影片的分段方式與注意事項見 [summarize.sh](#腳本與設定) 一節。
 
 ### 轉換舊版逐字稿
 
@@ -1019,9 +989,9 @@ python3 tools/export_transcript.py transcripts/20260101-0900.jsonl -o out.txt --
 ### 其他指令
 
 ```bash=
-./run.sh devices                  # 列出音訊輸入裝置
-./run.sh warm                     # 先把翻譯模型載入記憶體
-./run.sh stop                     # 關閉 whisper-server
+./tint.sh devices                  # 列出音訊輸入裝置
+./tint.sh warm                     # 先把翻譯模型載入記憶體
+./tint.sh stop                     # 關閉 whisper-server
 python3 live_subs.py --help       # 全部參數
 ```
 
@@ -1032,16 +1002,16 @@ python3 live_subs.py --help       # 全部參數
 
 ```bash=
 # 1) 整條流程：不需 BlackHole、不用播影片，以 say 合成的英文語音跑一遍
-./run.sh test
+./tint.sh test
 # → 依序看到 whisper-server ready（或 already running）、Ollama model loaded、
 #   Listening on .../logs/test-speech.aiff，接著幾句英文與中文翻譯，播完自動結束並印 Saved:
 
 # 2) 收音裝置：BlackHole 2ch 有沒有被 ffmpeg 看到
-./run.sh devices
+./tint.sh devices
 # → 清單中有一行 [索引] BlackHole 2ch
 
 # 3) 聲音有沒有進來：播放任何影片時看音量
-./run.sh start --vu
+./tint.sh start --vu
 # → 沒人講話時顯示 level 與 threshold；level 停在 -90 dB 左右代表完全沒收到聲音
 
 # 4) whisper-server 與 Ollama 是否在線
@@ -1058,26 +1028,26 @@ tail -20 logs/whisper-server.log
 | 問題 | 原因 | 解決方案 |
 |------|------|----------|
 | 沒有任何字幕，`--vu` 顯示 -90 dB | 聲音沒進 BlackHole：系統輸出不是多重輸出裝置，或播放器直接選了耳機 | 把系統輸出切回多重輸出裝置；播放器的輸出改選多重輸出裝置 |
-| 換耳機後就沒字幕 | 多重輸出裝置綁的是建立當下的耳機 | `./run.sh route "耳機名稱"` 重建 |
+| 換耳機後就沒字幕 | 多重輸出裝置綁的是建立當下的耳機 | `./tint.sh route "耳機名稱"` 重建 |
 | 有聲音但 `--vu` 的 level 很低、字幕斷斷續續 | 多重輸出裝置會把喇叭音量套到 BlackHole 那一份 | 調高喇叭或耳機音量 |
 | 背景音樂時字幕要等 12 秒才出現 | 音樂被當成持續語音，只能靠 `--max-seg-s` 強制切 | 用 `--vu` 看音樂音量，調高 `--threshold-db`（例如 -45），加 `--no-speech-thold 0.5` |
 | 日文影片出來的是英文字幕 | whisper 在翻譯而不是辨識：語言沒含 `ja`，或詞彙表裡有整句英文 | `--lang` 含 `ja` 或直接鎖定 `ja`；詞彙表只留專有名詞 |
 | 紅字 `!! ffmpeg:` 接 Input/output error 或權限錯誤 | 終端機 App 沒有麥克風權限 | 系統設定 → 隱私權與安全性 → 麥克風，允許你的終端機 App |
 | `No BlackHole device found; falling back to ... (microphone)` | BlackHole 沒裝，或剛裝好系統還沒載入 | `brew install --cask blackhole-2ch`，再 `sudo killall coreaudiod` 或重開機 |
-| 第一句翻譯等很久 | 翻譯模型剛載入記憶體 | `run.sh start` 已先預熱；直接跑 `live_subs.py` 前先 `./run.sh warm` |
+| 第一句翻譯等很久 | 翻譯模型剛載入記憶體 | `tint.sh start` 已先預熱；直接跑 `live_subs.py` 前先 `./tint.sh warm` |
 | 翻譯出現簡體字或用語不對 | 模型的用字習慣；翻譯專用模型較常輸出簡體 | 在 `glossary.txt` 指定譯法；`brew install opencc`；Hy-MT2 1.8B 加 `--mt-prompt-lang zh`；或換更大的模型 |
 | 一句被切成兩半 | `--silence-ms` 太短，講者的停頓被當成句尾 | 加大 `--silence-ms`，例如 900 |
 | 兩個人連著講被黏成一段 | 中間沒有夠長的停頓 | 減小 `--soft-cut-s` |
 | `No whisper model found` | `models/` 內沒有 `ggml-*.bin`，而且沒設 `WHISPER_MODEL` | `./models/download.sh` |
-| `whisper-server failed to start` | 模型檔損壞、`WHISPER_MODEL` 路徑錯誤（相對路徑以執行當下的目錄為準）等 | 看 `logs/whisper-server.log`；`./run.sh stop` 後重試；在專案目錄下執行或改寫完整路徑 |
-| 改了 `WHISPER_MODEL` 或 `WHISPER_THREADS` 沒生效 | `whisper-server` 已在跑，`start` 直接沿用 | `./run.sh stop` 再 `./run.sh start` |
+| `whisper-server failed to start` | 模型檔損壞、`WHISPER_MODEL` 路徑錯誤（相對路徑以執行當下的目錄為準）等 | 看 `logs/whisper-server.log`；`./tint.sh stop` 後重試；在專案目錄下執行或改寫完整路徑 |
+| 改了 `WHISPER_MODEL` 或 `WHISPER_THREADS` 沒生效 | `whisper-server` 已在跑，`start` 直接沿用 | `./tint.sh stop` 再 `./tint.sh start` |
 | `Could not load ... from Ollama` | Ollama 沒在跑，或模型還沒下載 | 打開 Ollama App；`ollama pull 模型名`；Hy-MT2 要先 `ollama create` |
-| `OLLAMA_MODEL=... ./run.sh start` 沒換模型 | `config.env` 裡同名的鍵蓋過了指令前綴的環境變數 | 直接改 `config.env`，或把那一行註解掉 |
-| `Overlay server disabled:` | 字幕網頁的 port 被占用，多半是上一個 `live_subs.py` 還沒結束 | 結束舊的程式，或加 `--web-port 8766` |
-| 按「浮動置頂視窗」顯示不支援 | 瀏覽器不是 Chrome 116 以上 | 用 Chrome 開啟 `http://127.0.0.1:8765/` |
+| `OLLAMA_MODEL=... ./tint.sh start` 沒換模型 | `config.env` 裡同名的鍵蓋過了指令前綴的環境變數 | 直接改 `config.env`，或把那一行註解掉 |
+| `./summarize.sh` 印 `Cannot reach Ollama` 或 `Model ... is not installed` | Ollama 沒在跑，或摘要用的模型還沒下載 | 打開 Ollama App；`ollama pull 模型名`；或在 `config.env` 設 `SUMMARY_MODEL` |
+| 摘要很久才跑完，或印出 `filled the whole context window` | 逐字稿很長、模型大；視窗太小時 Ollama 會丟掉逐字稿的開頭 | 先用 `--plan` 看分幾段；記憶體夠就加大 `SUMMARY_NUM_CTX`；想快一點用 `--model` 換小模型；出現警告時務必加大視窗或加 `--chunk-tokens` 強制分段 |
 | 紅字 `!! ASR backlog: N segments waiting` | 辨識速度跟不上說話速度，句子在排隊 | 鎖定單一語言（免去誤判時的重跑）；關掉其他佔用 GPU 的程式 |
 | 鍵盤音量鍵沒反應 | 多重輸出裝置的限制 | 在「音訊 MIDI 設定」調整主要裝置那一列的音量 |
-| `./run.sh route` 之後 meetingTranslater 的輸出也變了 | 兩個專案共用同一個多重輸出裝置 | 屬預期行為；兩邊用同一副耳機即可 |
+| `./tint.sh route` 之後 meetingTranslater 的輸出也變了 | 兩個專案共用同一個多重輸出裝置 | 屬預期行為；兩邊用同一副耳機即可 |
 
 
 ## 參考資源
@@ -1091,6 +1061,5 @@ tail -20 logs/whisper-server.log
 * Hy-MT2 7B GGUF: https://huggingface.co/tencent/Hy-MT2-7B-GGUF
 * Hy-MT2 1.8B GGUF: https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF
 * OpenCC: https://github.com/BYVoid/OpenCC
-* Claude Code: https://claude.com/claude-code
 
 ###### tags: `Playbook` `macOS` `whisper.cpp` `Ollama` `即時字幕` `BlackHole`
