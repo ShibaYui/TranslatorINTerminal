@@ -286,7 +286,7 @@ flowchart TD
     A["python3 live_subs.py 參數"] --> B["load_config_env 讀專案目錄的 config.env<br/>只補上環境裡還沒有的鍵"]
     B --> C{"有 --list-devices？"}
     C -->|有| C1["逐行印 [索引] 裝置名稱<br/>結束碼 0"]
-    C -->|沒有| D{"--lang 寫法正確？"}
+    C -->|沒有| D{"--lang 有內容？<br/>空字串或只有逗號不行"}
     D -->|否| D1["紅字印 --lang needs a whisper language code 開頭的訊息<br/>結束碼 2"]
     D -->|是| E{"60 秒內連得上 whisper-server？<br/>等待時印 Waiting for whisper-server"}
     E -->|否| E1["whisper-server not reachable at 位址. Start it with ./tint.sh start<br/>結束碼 1"]
@@ -431,7 +431,7 @@ flowchart TD
 |------|------|
 | 0 | 正常結束（`Ctrl-C`、音訊檔播完、`--list-devices`） |
 | 1 | 連不上 `whisper-server` 或 Ollama、找不到指定的音訊裝置、ffmpeg 列不出任何裝置 |
-| 2 | `--lang` 寫法錯誤，或參數不認得 |
+| 2 | `--lang` 是空的（例如只寫逗號），或參數不認得 |
 
 逐字稿格式（兩個檔同名、同時寫入，每句寫完立刻存檔）：
 
@@ -729,7 +729,7 @@ TranslateGemma 的模板固定，翻譯時不使用詞彙表（辨識仍會用�
 
 ```bash=
 # 1. 取得專案（下載即可用，不需編譯；live_subs.py 只用 Python 標準函式庫）
-git clone https://github.com/ShibaYui/streamTranslater.git TranslatorINTerminal
+git clone https://github.com/ShibaYui/TranslatorINTerminal.git
 cd TranslatorINTerminal
 
 # 2. 下載 whisper 辨識模型到 models/（預設 large-v3-turbo，1.6 GB）
