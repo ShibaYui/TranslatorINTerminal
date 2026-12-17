@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize a saved transcript with a local Ollama model. Nothing leaves this machine.
+"""Summarize a saved transcript with a local model. Nothing leaves this machine.
 
     python3 tools/summarize_local.py transcripts/20261125-0100.txt      # -> transcripts/20261125-0100-summary.md
     python3 tools/summarize_local.py transcripts/x.txt --plan           # show the plan, do not call the model
@@ -12,21 +12,21 @@ Standard library only. ./summarize.sh wraps this script and loads config.env fir
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import os
 import re
 import sys
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+if __package__:
+    from .local_llm import ChatClient, ModelError, add_model_args, load_config_env
+else:  # Direct invocation by summarize.sh
+    from local_llm import ChatClient, ModelError, add_model_args, load_config_env
+
 ROOT = Path(__file__).resolve().parent.parent
 
-DEFAULT_URL = "http://127.0.0.1:11434"
-DEFAULT_MODEL = "qwen3:8b"  # same fallback as live_subs.py; override with SUMMARY_MODEL or OLLAMA_MODEL
 DEFAULT_NUM_CTX = 32768  # override with SUMMARY_NUM_CTX; a bigger window keeps longer transcripts in one pass
 KEEP_ALIVE = "5m"
 
@@ -35,7 +35,7 @@ ANSWER_TOKENS = 8192  # output cap for the final summary
 NOTES_TOKENS = 2200  # output cap for the notes of one part
 CHUNK_CAP = 20000  # never feed more than this many (estimated) transcript tokens into one part
 MAX_REDUCE_ROUNDS = 4
-READ_TIMEOUT = 900  # seconds without a byte from Ollama (prefill of a big prompt is silent)
+READ_TIMEOUT = 900  # seconds without a byte from the model (prefill of a big prompt is silent)
 
 TS_RE = re.compile(r"^\[(\d{1,2}:\d\d:\d\d)\]")
 STATS_RE = re.compile(r"^\s+seg \d")  # "   seg 2.8s · asr 0.5s · ..." timing line under every sentence
@@ -86,10 +86,6 @@ CONDENSE_TEMPLATE = """下面是同一份逐字稿依時間順序整理出的多
 <notes>
 {notes}
 </notes>"""
-
-
-class OllamaError(RuntimeError):
-    """Anything that stops the summary: connection, model, HTTP error or empty output."""
 
 
 @dataclass
@@ -213,50 +209,15 @@ def clean(text: str) -> str:
     return m.group(1).strip() if m else text
 
 
-class Ollama:
-    def __init__(self, base_url: str, model: str, num_ctx: int):
-        self.base = base_url.rstrip("/")
-        self.model = model
+class Summarizer:
+    def __init__(self, client: ChatClient, num_ctx: int):
+        self.client = client
         self.num_ctx = num_ctx
 
-    def preflight(self) -> None:
-        """Fail fast, before minutes of work, when Ollama is down or the model is missing."""
-        try:
-            with urllib.request.urlopen(self.base + "/api/tags", timeout=10) as resp:
-                tags = json.load(resp)
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            reason = getattr(exc, "reason", exc)
-            raise OllamaError(f"Cannot reach Ollama at {self.base}: {reason}. "
-                              "Is it running? (open the Ollama app or run `ollama serve`)") from exc
-        names = {m.get(k) for m in tags.get("models", []) for k in ("name", "model")}
-        tagged = self.model if ":" in self.model.rsplit("/", 1)[-1] else self.model + ":latest"
-        if self.model not in names and tagged not in names:
-            raise OllamaError(f"Model {self.model} is not installed in Ollama. Run: ollama pull {self.model}")
-
-    def _open(self, body: dict):
-        for attempt in (0, 1):
-            req = urllib.request.Request(self.base + "/api/chat", data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json"})
-            try:
-                return urllib.request.urlopen(req, timeout=READ_TIMEOUT)
-            except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", "replace").strip()
-                if attempt == 0 and "think" in body and "think" in detail.lower():
-                    body = {k: v for k, v in body.items() if k != "think"}  # model without a thinking switch
-                    continue
-                raise OllamaError(f"Ollama returned HTTP {exc.code}: {detail[:300]}") from exc
-            except (urllib.error.URLError, OSError) as exc:
-                reason = getattr(exc, "reason", exc)
-                raise OllamaError(f"Cannot reach Ollama at {self.base}: {reason}") from exc
-        raise OllamaError("unreachable")
-
     def chat(self, prompt: str, answer_tokens: int, label: str) -> tuple[str, dict]:
-        body = {
-            "model": self.model, "stream": True, "think": False, "keep_alive": KEEP_ALIVE,
-            "messages": [{"role": "user", "content": prompt}],
-            "options": {"num_ctx": self.num_ctx, "num_predict": answer_tokens, "temperature": 0.3,
-                        "top_p": 0.9, "top_k": 20, "repeat_penalty": 1.05},
-        }
+        options = {"num_ctx": self.num_ctx, "num_predict": answer_tokens, "temperature": 0.3,
+                   "top_p": 0.9, "top_k": 20, "repeat_penalty": 1.05}
+        messages = [{"role": "user", "content": prompt}]
         pieces: list[str] = []
         stats: dict = {}
         began = time.time()
@@ -264,29 +225,20 @@ class Ollama:
         shown = 0.0
         tty = sys.stderr.isatty()
         try:
-            with self._open(body) as resp:
-                for raw in resp:
-                    raw = raw.strip()
-                    if not raw:
-                        continue
-                    rec = json.loads(raw)
-                    if rec.get("error"):
-                        raise OllamaError(f"Ollama error: {rec['error']}")
-                    piece = (rec.get("message") or {}).get("content") or ""
-                    if piece:
-                        now = time.time()
-                        if not pieces:
-                            first_at = now
-                        pieces.append(piece)
-                        if tty and now - shown >= 0.5:
-                            shown = now
-                            sys.stderr.write(f"\r\033[K    {label}: {len(pieces)} tokens "
-                                             f"({len(pieces) / max(now - first_at, 0.001):.1f}/s)")
-                            sys.stderr.flush()
-                    if rec.get("done"):
-                        stats = rec
-        except (OSError, ValueError) as exc:  # socket timeout, reset connection, malformed stream
-            raise OllamaError(f"Lost the connection to Ollama during {label}: {exc}") from exc
+            for rec in self.client.stream(messages, options, keep_alive=KEEP_ALIVE, timeout=READ_TIMEOUT):
+                piece = (rec.get("message") or {}).get("content") or ""
+                if piece:
+                    now = time.time()
+                    if not pieces:
+                        first_at = now
+                    pieces.append(piece)
+                    if tty and now - shown >= 0.5:
+                        shown = now
+                        sys.stderr.write(f"\r\033[K    {label}: {len(pieces)} tokens "
+                                         f"({len(pieces) / max(now - first_at, 0.001):.1f}/s)")
+                        sys.stderr.flush()
+                if rec.get("done"):
+                    stats = rec
         finally:
             if tty:
                 sys.stderr.write("\r\033[K")
@@ -300,14 +252,16 @@ class Ollama:
 
 
 def describe(stats: dict) -> str:
-    prompt_n = stats.get("prompt_eval_count", 0)
-    out_n = stats.get("eval_count", 0)
+    if "prompt_eval_count" not in stats or "eval_count" not in stats:
+        return fmt_duration(stats["wall_s"])
+    prompt_n = stats["prompt_eval_count"]
+    out_n = stats["eval_count"]
     gen_s = stats.get("eval_duration", 0) / 1e9
     rate = f", {out_n / gen_s:.1f}/s" if gen_s > 0 else ""
     return f"prompt {prompt_n:,} tokens, output {out_n:,} tokens{rate}, {fmt_duration(stats.get('wall_s', 0))}"
 
 
-def summarize(client: Ollama, spec: str, plan: Plan) -> tuple[str, str]:
+def summarize(client: Summarizer, spec: str, plan: Plan) -> tuple[str, str]:
     """Return (summary text, mode description)."""
     if plan.single:
         log("[1/1] Summarizing in one pass ...")
@@ -328,7 +282,7 @@ def summarize(client: Ollama, spec: str, plan: Plan) -> tuple[str, str]:
                                   NOTES_TOKENS, f"notes {i}/{n}")
         text = clean(text)
         if not text:
-            raise OllamaError(f"The model returned empty notes for part {i}/{n}")
+            raise ModelError(f"The model returned empty notes for part {i}/{n}")
         notes.append(f"### 第 {i}/{n} 段（{span}）\n{text}" if span else f"### 第 {i}/{n} 段\n{text}")
         log(f"      {describe(stats)}")
 
@@ -345,7 +299,7 @@ def summarize(client: Ollama, spec: str, plan: Plan) -> tuple[str, str]:
     return text, f"{n} parts + merge"
 
 
-def condense(client: Ollama, notes: list[str], room: int, round_no: int) -> list[str]:
+def condense(client: Summarizer, notes: list[str], room: int, round_no: int) -> list[str]:
     """Shrink the notes when even they do not fit the window: merge neighbouring notes into shorter ones."""
     cap = max(room // 2, 2000)
     groups: list[list[str]] = []
@@ -371,8 +325,8 @@ def condense(client: Ollama, notes: list[str], room: int, round_no: int) -> list
     return out
 
 
-def write_summary(out: Path, text: str, model: str, mode: str) -> None:
-    footer = (f"\n\n<!-- Generated locally by {model} via Ollama ({mode}) on {time.strftime('%Y-%m-%d %H:%M')}; "
+def write_summary(out: Path, text: str, model: str, mode: str, backend: str) -> None:
+    footer = (f"\n\n<!-- Generated locally by {model} via {backend} ({mode}) on {time.strftime('%Y-%m-%d %H:%M')}; "
               "the transcript did not leave this machine. -->\n")
     tmp = out.with_name(out.name + ".part")
     tmp.write_text(text + footer, encoding="utf-8")
@@ -394,16 +348,15 @@ def env_int(name: str, default: int) -> int:
 
 
 def parse_args() -> argparse.Namespace:
+    load_config_env(ROOT / "config.env")
     p = argparse.ArgumentParser(
-        description="Summarize a saved transcript with a local Ollama model (nothing leaves this machine).",
-        epilog="Settings from the environment (config.env): OLLAMA_URL, OLLAMA_MODEL, SUMMARY_MODEL, SUMMARY_NUM_CTX.")
+        description="Summarize a saved transcript with a local model (nothing leaves this machine).",
+        epilog="Set LLM_PROVIDER, the local model, SUMMARY_MODEL and SUMMARY_NUM_CTX in config.env.")
     p.add_argument("transcript", help="transcripts/<stamp>.txt")
     p.add_argument("-o", "--out", help="output file (default: <transcript>-summary.md next to the transcript)")
-    p.add_argument("--model", default=os.environ.get("SUMMARY_MODEL") or os.environ.get("OLLAMA_MODEL") or DEFAULT_MODEL,
-                   help="Ollama model (default: SUMMARY_MODEL, else OLLAMA_MODEL, else %s)" % DEFAULT_MODEL)
-    p.add_argument("--ollama-url", default=os.environ.get("OLLAMA_URL") or DEFAULT_URL)
+    add_model_args(p, summary=True)
     p.add_argument("--num-ctx", type=int, default=env_int("SUMMARY_NUM_CTX", DEFAULT_NUM_CTX),
-                   help="context window to request from Ollama (default %d; bigger = more in one pass, more memory)"
+                   help="context window for summary planning (default %d; bigger = more in one pass, more memory)"
                         % DEFAULT_NUM_CTX)
     p.add_argument("--chunk-tokens", type=int, default=None,
                    help="force splitting into parts of at most this many (estimated) tokens")
@@ -442,7 +395,12 @@ def main() -> int:
         return 2
 
     stamps = [s.start for s in segs if s.start]
-    log(f"Model: {args.model}   Ollama: {args.ollama_url}   num_ctx: {args.num_ctx}")
+    try:
+        backend = ChatClient(args)
+    except ModelError as exc:
+        log(f"error: {exc}")
+        return 1
+    log(f"Model: {args.model}   {backend.name}: {backend.base}   num_ctx: {args.num_ctx}")
     log(f"Transcript: {len(segs)} segments" + (f" ({stamps[0]}-{stamps[-1]})" if stamps else "")
         + f", ~{plan.total:,} tokens")
     if plan.single:
@@ -453,16 +411,16 @@ def main() -> int:
     if args.plan:
         return 0
 
-    client = Ollama(args.ollama_url, args.model, args.num_ctx)
+    client = Summarizer(backend, args.num_ctx)
     began = time.time()
     try:
-        client.preflight()
+        backend.preflight(args.num_ctx)
         text, mode = summarize(client, spec, plan)
         text = clean(text)
         if not text:
-            raise OllamaError("The model returned an empty summary")
-        write_summary(out, text, args.model, mode)
-    except OllamaError as exc:
+            raise ModelError("The model returned an empty summary")
+        write_summary(out, text, args.model, mode, backend.name)
+    except ModelError as exc:
         log(f"error: {exc}")
         return 1
     except KeyboardInterrupt:

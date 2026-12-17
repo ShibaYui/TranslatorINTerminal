@@ -6,7 +6,7 @@ Pipeline (standard library only, no third-party Python packages):
     ffmpeg (loopback device such as BlackHole, or an audio file)
       -> 16 kHz mono PCM -> energy-based VAD segmentation
       -> whisper.cpp server  (speech recognition; languages from --lang, default English or Japanese)
-      -> Ollama              (translation to Traditional Chinese)
+      -> local model         (translation to Traditional Chinese)
       -> terminal + transcript files (.jsonl / .txt)
 
 Run `./tint.sh start` to launch everything, or `python3 live_subs.py --help`.
@@ -28,7 +28,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
 import urllib.request
 import uuid
 import wave
@@ -38,12 +37,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from tools.local_llm import ChatClient, ModelError, add_model_args, load_config_env
+
 SAMPLE_RATE = 16000
 FRAME_MS = 20
 FRAME_BYTES = SAMPLE_RATE * FRAME_MS // 1000 * 2  # 16-bit mono
 HERE = Path(__file__).resolve().parent
 
-DEFAULT_OLLAMA_MODEL = "qwen3:8b"  # override with OLLAMA_MODEL (see config.env.example)
 # Spoken language(s); override with WHISPER_LANG or --lang: one whisper code, a comma list (detect per segment
 # among those), or "auto" (detect among all languages).
 DEFAULT_LANG = "en,ja"
@@ -505,21 +505,19 @@ def is_hallucination(text: str, seg: Segment, prev_norm: str) -> bool:
     return False
 
 
-# --------------------------------------------------------------------------- Ollama
+# --------------------------------------------------------------------------- translation
 
 
-class OllamaTranslator:
-    def __init__(self, base_url: str, model: str, system_prompt: str, style: str = "chat", keep_alive: str = "3h",
+class Translator:
+    def __init__(self, client: ChatClient, system_prompt: str, style: str = "chat", keep_alive: str = "3h",
                  glossary: list[tuple[str, str]] | None = None, mt_prompt_lang: str = "en", lang: str = DEFAULT_LANG):
-        self.url = base_url.rstrip("/") + "/api/chat"
-        self.model = model
+        self.client = client
         self.system_prompt = system_prompt
         self.style = style
         self.lang = lang  # --lang spec; a per-segment detected language is passed to translate() when known
         self.glossary = glossary or []
         self.mt_prompt_lang = mt_prompt_lang if mt_prompt_lang in HYMT_INSTRUCTION else "en"
         self.keep_alive = keep_alive
-        self.use_think_flag = style == "chat"  # Qwen3-style thinking switch; MT models have no thinking mode
         self.options: dict = {"temperature": 0.2, "num_predict": 300}
         if style == "hymt":  # Hy-MT2 card recommends temp 0.7; 0.2 was more faithful in our spoken-sentence tests
             self.options = {"temperature": 0.2, "top_p": 0.6, "top_k": 20, "repeat_penalty": 1.05, "num_predict": 300}
@@ -541,49 +539,21 @@ class OllamaTranslator:
         messages.append({"role": "user", "content": text})
         return messages
 
-    def _request(self, messages: list[dict], think_flag: bool):
-        body = {
-            "model": self.model,
-            "stream": True,
-            "keep_alive": self.keep_alive,
-            "messages": messages,
-            "options": dict(self.options),
-        }
-        if think_flag:
-            body["think"] = False
-        req = urllib.request.Request(
-            self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
-        )
-        return urllib.request.urlopen(req, timeout=180)
-
     def translate(self, text: str, history: list[tuple[str, str]], lang: str | None = None):
-        """Yield ("delta", str) chunks, then a final ("stats", dict). lang = detected source language, if known."""
+        """Yield ("delta", str) chunks, then a final ("stats", dict)."""
         messages = self.build_messages(text, history, lang)
-        try:
-            resp = self._request(messages, self.use_think_flag)
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")
-            if self.use_think_flag and "think" in detail.lower():
-                self.use_think_flag = False
-                resp = self._request(messages, False)
-            else:
-                raise RuntimeError(f"Ollama HTTP {e.code}: {detail[:200]}") from e
-        with resp:
-            for line in resp:
-                if not line.strip():
-                    continue
-                d = json.loads(line)
-                if d.get("error"):
-                    raise RuntimeError(f"Ollama error: {d['error']}")
-                delta = (d.get("message") or {}).get("content") or ""
-                if delta:
-                    yield ("delta", delta)
-                if d.get("done"):
-                    yield ("stats", {
-                        "prompt_tokens": d.get("prompt_eval_count"),
-                        "eval_tokens": d.get("eval_count"),
-                        "eval_s": (d.get("eval_duration") or 0) / 1e9,
-                    })
+        for record in self.client.stream(messages, self.options, keep_alive=self.keep_alive, timeout=180,
+                                         disable_thinking=self.style == "chat"):
+            delta = (record.get("message") or {}).get("content")
+            if delta:
+                yield "delta", delta
+            if record.get("done"):
+                duration = record.get("eval_duration")
+                yield "stats", {
+                    "prompt_tokens": record.get("prompt_eval_count"),
+                    "eval_tokens": record.get("eval_count"),
+                    "eval_s": duration / 1e9 if duration is not None else None,
+                }
 
 
 def opencc_convert(text: str, config: str) -> str:
@@ -723,23 +693,9 @@ def load_glossary(path: Path) -> tuple[str, str, list[tuple[str, str]]]:
 # --------------------------------------------------------------------------- main
 
 
-def load_config_env(path: Path) -> None:
-    """Apply KEY=VALUE lines from config.env as environment defaults (tint.sh does the same for shell users)."""
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = (part.strip() for part in line.split("=", 1))
-        value = value.strip("'\"")
-        if key and value and key not in os.environ:
-            os.environ[key] = value
-
-
 def parse_args() -> argparse.Namespace:
     load_config_env(HERE / "config.env")
-    p = argparse.ArgumentParser(description="Live zh-TW subtitles for online videos and streams (ffmpeg + whisper.cpp + Ollama).")
+    p = argparse.ArgumentParser(description="Live zh-TW subtitles for online videos and streams (ffmpeg + whisper.cpp + local model).")
     src = p.add_mutually_exclusive_group()
     src.add_argument("--device", help="AVFoundation audio device name (substring) or index; default: BlackHole")
     src.add_argument("--file", help="Audio/video file instead of a live device (for testing)")
@@ -747,8 +703,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--fast", action="store_true", help="With --file: decode faster than real time")
     whisper_default = os.environ.get("WHISPER_URL") or f"http://127.0.0.1:{os.environ.get('WHISPER_PORT', '8178')}"
     p.add_argument("--whisper-url", default=whisper_default)
-    p.add_argument("--ollama-url", default=os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"))
-    p.add_argument("--model", default=os.environ.get("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL))
+    add_model_args(p)
+    p.add_argument("--warm-only", action="store_true", help="Warm the selected model without starting audio")
+    p.add_argument("--warm", action="store_true", help="Warm the selected model before capturing audio")
     p.add_argument("--lang", default=os.environ.get("WHISPER_LANG", DEFAULT_LANG),
                    help="Spoken language(s): a whisper code (en, ja, ko, ...), a comma list such as en,ja to detect "
                         "each segment's language among those, or auto for all languages (default: WHISPER_LANG or en,ja)")
@@ -794,17 +751,31 @@ def main() -> int:
     except ValueError as e:
         print(f"{ANSI_RED}{e}{ANSI_RESET}")
         return 2
-    if not wait_for_port(a.whisper_url, "whisper-server"):
+    if not a.warm_only and not wait_for_port(a.whisper_url, "whisper-server"):
         print(f"{ANSI_RED}whisper-server not reachable at {a.whisper_url}. Start it with ./tint.sh start{ANSI_RESET}")
         return 1
-    if translate and not wait_for_port(a.ollama_url, "Ollama", timeout_s=15):
-        print(f"{ANSI_RED}Ollama not reachable at {a.ollama_url}.{ANSI_RESET}")
-        return 1
+    style = detect_prompt_style(a.model, a.prompt_style)
+    if translate:
+        try:
+            client = ChatClient(a)
+            if client.provider == "openai":
+                client.preflight()
+            elif not wait_for_port(client.base, client.name, timeout_s=15):
+                raise ModelError(f"Ollama not reachable at {client.base}.")
+            if a.warm or a.warm_only:
+                print(f"Loading {client.name} model {client.model} at {client.base} ...", flush=True)
+                list(client.stream([{"role": "user", "content": "hi"}], {"num_predict": 1, "temperature": 0.2},
+                                   keep_alive="3h", timeout=600, disable_thinking=style == "chat"))
+                print(f"{client.name} model loaded.")
+        except ModelError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+    if a.warm_only:
+        return 0
 
     whisper_prompt, glossary_block, glossary_entries = load_glossary(Path(a.glossary))
     whisper = WhisperClient(a.whisper_url, prompt=whisper_prompt, no_speech_thold=a.no_speech_thold, lang=a.lang)
     print(f"Speech language: {a.lang}" + ("  (detected per segment)" if len(langs) != 1 else ""))
-    style = detect_prompt_style(a.model, a.prompt_style)
     opencc_cfg = a.opencc
     if opencc_cfg == "auto":
         opencc_cfg = "s2t" if (style != "chat" and shutil.which("opencc")) else "off"
@@ -812,8 +783,8 @@ def main() -> int:
         print(f"{ANSI_RED}opencc not found (brew install opencc); conversion disabled{ANSI_RESET}")
         opencc_cfg = "off"
     translator = (
-        OllamaTranslator(a.ollama_url, a.model, build_system_prompt(a.lang, a.topic) + glossary_block, style=style,
-                         glossary=glossary_entries, mt_prompt_lang=a.mt_prompt_lang, lang=a.lang)
+        Translator(client, build_system_prompt(a.lang, a.topic) + glossary_block, style=style,
+                   glossary=glossary_entries, mt_prompt_lang=a.mt_prompt_lang, lang=a.lang)
         if translate else None
     )
     if translator:
@@ -902,6 +873,7 @@ def main() -> int:
                         else:
                             item.meta.update(payload)
                 except Exception as e:
+                    parts.clear()  # Do not save a partial translation or use it as context.
                     display.error(f"translate: {e}")
                 item.tr_ms = (time.time() - t0) * 1000
                 item.tr_first_ms = ((first or time.time()) - t0) * 1000

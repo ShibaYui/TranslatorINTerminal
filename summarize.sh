@@ -1,9 +1,9 @@
 #!/bin/bash
-# Summarize a saved video/stream transcript with a local Ollama model (nothing leaves this machine).
+# Summarize a saved video/stream transcript with a local model (nothing leaves this machine).
 #   ./summarize.sh transcripts/20261125-0100.txt
 # Writes transcripts/20261125-0100-summary.md next to the transcript (an older one is kept as .md.bak).
 # Extra options go to tools/summarize_local.py: --model, --num-ctx, --plan, ... (see --help).
-# Settings in config.env: OLLAMA_URL, OLLAMA_MODEL (shared with tint.sh), SUMMARY_MODEL, SUMMARY_NUM_CTX.
+# Settings in config.env: LLM_PROVIDER and model (shared with tint.sh), SUMMARY_MODEL, SUMMARY_NUM_CTX.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
