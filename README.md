@@ -2,9 +2,9 @@
 
 把 Mac 上正在播放的外語影片或直播（YouTube、Twitch、線上課程）即時變成繁體中文字幕，給想看沒有中文字幕內容的人用；語音辨識與翻譯全部在本機執行，不上傳聲音。
 
-本文件對應版本 `v0.1.0`。完整操作手冊、流程圖、全部參數與故障排除見 [playbook.md](playbook.md)。
+字幕和摘要可以共用 [Splash 上的 Qwen4-35B](#用-splash-執行-qwen4-35b)。未指定 `LLM_PROVIDER` 時沿用 Ollama。完整操作手冊、流程圖與故障排除見 [playbook.md](playbook.md)。
 
-> English: local, private real-time subtitles for anything playing on macOS. System audio (BlackHole) → ffmpeg → whisper.cpp → Ollama → Traditional Chinese subtitles in the terminal and a saved transcript.
+> Local subtitles on macOS. System audio (BlackHole) → ffmpeg → whisper.cpp → Splash or Ollama → Traditional Chinese subtitles in the terminal and a saved transcript.
 
 ## 白話版：這是什麼、怎麼用
 
@@ -17,7 +17,7 @@
 3. **翻譯**：把文字翻成繁體中文，一個字一個字跳出來。
 4. **記錄**：字幕顯示在終端機（打指令的視窗），並存成逐字稿（每句話的文字紀錄）。
 
-裝好以後（見下面的「安裝」與「快速上手」），每次看影片前一句：
+裝好並啟動模型服務後，每次看影片前用這行指令開始收音。
 
 ```bash
 ./tint.sh start
@@ -31,7 +31,7 @@
 ./tint.sh devices           # 列出電腦上的收音裝置，看有沒有 BlackHole 2ch
 ```
 
-它不做的事：不下載影片、不錄音存檔、不把聲音或逐字稿傳上網（選用的 `./summarize.sh` 摘要也只用本機模型）；音樂比人聲大的影片（MV、遊戲實況）字幕會出得很慢。要先有的東西：一台 Mac，以及 ffmpeg、whisper.cpp、Ollama、BlackHole 這四個免費工具。
+依照下方本機設定，影片不會被下載，收聽的音訊不會存檔，逐字稿只交給這台 Mac 上的模型處理。音樂比人聲大的影片（MV、遊戲實況）字幕可能出得較慢。
 
 ## 支援平台與下載
 
@@ -42,15 +42,15 @@
 | Apple Silicon Mac（macOS 13 以上） | `git clone`，whisper.cpp 用 Metal 加速 |
 | Intel Mac | `git clone`，可以跑但較慢 |
 
-目標機器另需 `ffmpeg`、`whisper-server`（whisper.cpp）、`ollama`、`python3` 在 `PATH` 上，以及 BlackHole 2ch 虛擬音訊裝置。選配：OpenCC（簡體轉繁體）、Xcode Command Line Tools 的 `swift`（一行建立多重輸出裝置）。
+請確認 `ffmpeg`、`whisper-server`（whisper.cpp）與 `python3` 在 `PATH` 上。收聽系統聲音需要 BlackHole 2ch。翻譯和摘要可選 Splash 或 Ollama，只要原文字幕則可用 `./tint.sh start --no-translate`。選配工具包括 OpenCC（簡體轉繁體）與 Xcode Command Line Tools 的 `swift`（建立多重輸出裝置）。
 
 ## 校驗
 
-專案沒有附 `SHA256SUMS`；程式碼的完整性由 `git clone` 保證。模型權重不隨 repo 散布，由下面的安裝步驟從 Hugging Face 與 Ollama 下載，下載中斷時不會留下看似完整的模型檔。裝好後用這兩行確認模型到位：
+模型權重不隨專案散布。完成安裝與模型設定後，用以下指令檢查語音模型檔和翻譯服務。
 
 ```bash
 ls -lh models/*.bin        # 應有 ggml-large-v3-turbo.bin（1.6 GB）或 q5_0 版（574 MB）
-ollama list                # 應列出 qwen3:8b
+./tint.sh warm             # 依 config.env 選擇模型，送出暖機請求，不收音
 ```
 
 ## 安裝
@@ -58,24 +58,69 @@ ollama list                # 應列出 qwen3:8b
 ```bash
 # 1. 外部工具（BlackHole 安裝時會要求管理者密碼）
 brew install ffmpeg whisper-cpp
-brew install --cask ollama blackhole-2ch
+brew install --cask blackhole-2ch
 
 # 2. 取得專案
 git clone https://github.com/ShibaYui/TranslatorINTerminal.git
 cd TranslatorINTerminal
 
-# 3. 辨識模型（1.6 GB；改抓 574 MB 版用 ./models/download.sh q5_0）與翻譯模型
+# 3. 辨識模型（1.6 GB，改抓 574 MB 版用 ./models/download.sh q5_0）
 ./models/download.sh
-ollama pull qwen3:8b
+cp -n config.env.example config.env
 
 # 4. 建立「耳機 + BlackHole」多重輸出裝置並設為系統輸出（需要 swift）
 swift tools/create-multi-output.swift
-
-# 5. 確認裝對：用合成語音跑完整流程，不需要播影片
-./tint.sh test
 ```
 
 沒有 `swift` 時的手動做法、換耳機後要重建裝置、音量鍵失效等注意事項，見 [playbook.md](playbook.md) 的「音訊路由設定」。第一次執行時 macOS 會詢問終端機 App 的麥克風權限，請允許。
+
+接著選一種模型服務。兩種方式都要先啟動服務，再執行字幕或摘要指令。
+
+### 用 Splash 執行 Qwen4-35B
+
+以下以已安裝 Splash 1.8.1 並備妥 Qwen4-35B-A3B-Unbound Q6_K 的 Apple Silicon Mac 為例。若 Splash 已在執行，直接到第二個視窗確認模型名稱。
+
+**視窗一**　進入權重目錄。目錄下應有 `Q6_K/`（兩個 GGUF 分片）和 `DFlash2/`（草稿模型）。執行後等到畫面顯示 `Ready`，保持視窗開啟。
+
+```bash
+MODEL_DIR="$PWD"
+splash serve --offline --language-only \
+  --model nokeepai/Qwen4-35B-A3B-Unbound-GGUF:Q6_K \
+  --model-dir "$MODEL_DIR/Q6_K" --draft-model "$MODEL_DIR/DFlash2" \
+  --host 127.0.0.1 --port 8000 --max-context 65536 --ple-memory auto \
+  --served-model-name qwen4-35b-a3b-unbound
+```
+
+**視窗二**　在 TranslatorINTerminal 專案目錄執行 `curl -fsS http://127.0.0.1:8000/v1/models`，確認清單有 `qwen4-35b-a3b-unbound`。編輯 `config.env` 的下列設定，保留原有 Whisper 設定。
+
+```dotenv
+LLM_PROVIDER=openai
+OPENAI_BASE_URL=http://127.0.0.1:8000/v1
+OPENAI_MODEL=qwen4-35b-a3b-unbound
+SUMMARY_MODEL=
+SUMMARY_NUM_CTX=65536
+```
+
+`openai` 表示 Splash 使用的相容介面，只允許本機回環位址，無需 API 金鑰。留空 `SUMMARY_MODEL` 讓摘要沿用字幕模型。`SUMMARY_NUM_CTX` 不可超過 Splash 的 `--max-context`。
+
+```bash
+./tint.sh warm
+./tint.sh test
+```
+
+測試會用合成英文語音產生字幕。等摘要也完成後，可在視窗一按 `Ctrl-C` 關閉 Splash。`./tint.sh stop` 只會停止 Whisper。
+
+### 使用或切回 Ollama
+
+首次安裝用 `brew install --cask ollama`。開啟 Ollama App 後執行 `ollama pull qwen3:8b`，或用 `ollama list` 選擇已安裝的模型。在 `config.env` 將 `LLM_PROVIDER` 改為 `ollama`，並確認以下設定。再執行 `./tint.sh warm` 與 `./tint.sh test`。
+
+```dotenv
+LLM_PROVIDER=ollama
+OLLAMA_URL=http://127.0.0.1:11434
+OLLAMA_MODEL=qwen3:8b
+SUMMARY_MODEL=
+SUMMARY_NUM_CTX=32768
+```
 
 ## 快速上手
 
@@ -88,16 +133,17 @@ swift tools/create-multi-output.swift
 # 3. 整支影片都是日文時鎖定語言（預設 en,ja 每句自動判斷）
 ./tint.sh start --lang ja
 
-# 4. 看完按 Ctrl-C，逐字稿在 transcripts/；再關掉背景的 whisper-server
+# 4. 看完按 Ctrl-C，逐字稿在 transcripts/。確定沒有其他程式共用 Whisper 才執行
 ./tint.sh stop
 
-# 5. 想要重點摘要時（選用，用本機的 Ollama 模型，要等幾分鐘）
+# 5. 想要重點摘要時，將範例路徑換成剛才顯示的 .txt 路徑
+./summarize.sh transcripts/20261211-2030.txt --plan  # 只看分段計畫，不連模型
 ./summarize.sh transcripts/20261211-2030.txt
 ```
 
 換翻譯模型（Hy-MT2、TranslateGemma 與實測比較）、有背景音樂時的調整、全部參數，見 [playbook.md](playbook.md) 的「使用方式」。
 
-摘要會存成同名的 `-summary.md`（已有的會先備份成 `-summary.md.bak`），逐字稿很長時自動分段處理，全程只用本機的 Ollama；用法與耗時見 [playbook.md](playbook.md) 的「看完做重點摘要」。
+摘要會存成同名的 `-summary.md`（已有的會先備份成 `-summary.md.bak`），逐字稿很長時自動分段處理。詳細用法見 [playbook.md](playbook.md) 的「看完做重點摘要」。
 
 ## 設定檔
 
@@ -105,7 +151,7 @@ swift tools/create-multi-output.swift
 
 | 設定檔 | 路徑 | 用途 |
 |------|------|------|
-| `config.env` | 專案目錄的 `config.env` | 翻譯模型 `OLLAMA_MODEL`、影片語言 `WHISPER_LANG`、whisper 模型與 port、摘要模型 `SUMMARY_MODEL` 與上下文長度 `SUMMARY_NUM_CTX` |
+| `config.env` | 專案目錄的 `config.env` | `LLM_PROVIDER`、`OPENAI_MODEL` 或 `OLLAMA_MODEL`、服務位址、`WHISPER_LANG`、Whisper 模型與 port、`SUMMARY_MODEL` 與 `SUMMARY_NUM_CTX` |
 | `glossary.txt` | 專案目錄的 `glossary.txt` | 專有名詞清單：幫助辨識拼對、指定譯法 |
 
 ```bash
@@ -116,7 +162,7 @@ cp -n glossary.example.txt glossary.txt
 > [!Warning]
 > **`config.env` 會蓋過指令前綴的環境變數**
 >
-> `config.env` 裡有 `OLLAMA_MODEL=...` 時，`OLLAMA_MODEL=其他模型 ./tint.sh start` 不會生效；要換模型請直接改 `config.env`。
+> `tint.sh` 與 `summarize.sh` 都會載入 `config.env`。要切換服務請編輯該檔，臨時指定同一服務的其他模型則用 `--model`，暖機也會跟著切換。
 
 每個鍵的說明與優先順序見 [playbook.md](playbook.md) 的「環境設定檔」與「詞彙表」。
 
@@ -127,7 +173,7 @@ cp -n glossary.example.txt glossary.txt
 | 代碼 | 意義 | 常見原因 |
 |------|------|------|
 | 0 | 正常結束 | 按 `Ctrl-C`、測試語音播完 |
-| 1 | 相依工具或服務沒就緒 | 缺 `ffmpeg`、`whisper-server` 或 `swift`；找不到 whisper 模型；`whisper-server` 啟動失敗；Ollama 沒開或模型沒下載；找不到指定的音訊裝置；`route` 沒給名稱 |
+| 1 | 相依工具或服務沒就緒 | 缺 `ffmpeg`、`whisper-server` 或 `swift`、找不到語音模型或音訊裝置、Whisper 啟動失敗、Splash 或 Ollama 連線失敗、模型名稱不符、`route` 沒給名稱 |
 | 2 | 用法錯誤 | 子指令不認得、參數不認得、`--lang` 是空的（例如只寫逗號） |
 
 錯誤訊息的對照與處理方式見 [playbook.md](playbook.md) 的「故障排除」。
